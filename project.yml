@@ -1,0 +1,48 @@
+name: Jizhang
+options:
+  bundleIdPrefix: com.xinyunhang
+  deploymentTarget:
+    iOS: "26.0"
+  createIntermediateGroups: true
+
+settings:
+  base:
+    SWIFT_VERSION: "5.0"
+    SWIFT_STRICT_CONCURRENCY: minimal
+    ENABLE_USER_SCRIPT_SANDBOXING: NO
+    CODE_SIGN_STYLE: Manual
+    ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+
+targets:
+  Jizhang:
+    type: application
+    platform: iOS
+    deploymentTarget: "26.0"
+    sources:
+      - path: Jizhang
+        excludes:
+          - "README.md"
+    info:
+      path: Jizhang/Info.plist
+      properties:
+        CFBundleDisplayName: "记账"
+        CFBundleShortVersionString: "$(MARKETING_VERSION)"
+        CFBundleVersion: "$(CURRENT_PROJECT_VERSION)"
+        UILaunchScreen:
+          UIColorName: ""
+        UIApplicationSceneManifest:
+          UIApplicationSupportsMultipleScenes: false
+        UISupportedInterfaceOrientations:
+          - UIInterfaceOrientationPortrait
+        NSPhotoLibraryUsageDescription: "用于为自定义周期账单或商户选取图标"
+        NSUserNotificationsUsageDescription: "用于在周期账单到期前按设定时间发送扣款提醒"
+    settings:
+      base:
+        PRODUCT_NAME: Jizhang
+        PRODUCT_BUNDLE_IDENTIFIER: com.xinyunhang.jizhang
+        MARKETING_VERSION: "1.0.0"
+        CURRENT_PROJECT_VERSION: "1"
+        TARGETED_DEVICE_FAMILY: "1"
+        SUPPORTS_MACCATALYST: NO
+    scheme:
+      testTargets: []
