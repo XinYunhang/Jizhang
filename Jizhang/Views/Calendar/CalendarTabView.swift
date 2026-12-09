@@ -410,14 +410,18 @@ struct WaterCausticsCalendarCard: View {
         )
         .shadow(color: .black.opacity(colorScheme == .dark ? 0.35 : 0.12), radius: 16, y: 8)
         .gesture(
-            DragGesture(minimumDistance: 36)
-                .onEnded { value in
-                    if value.translation.width < -52 {
+            HorizontalPanGesture(
+                horizontalBias: 1.1,
+                onChanged: { _, _ in },
+                onEnded: { translation, velocity in
+                    let totalX = translation.width + velocity.x * 0.12
+                    if totalX < -56 {
                         onSwipeMonth(1)
-                    } else if value.translation.width > 52 {
+                    } else if totalX > 56 {
                         onSwipeMonth(-1)
                     }
                 }
+            )
         )
     }
 

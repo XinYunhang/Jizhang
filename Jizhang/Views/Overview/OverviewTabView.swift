@@ -10,6 +10,7 @@ struct OverviewTabView: View {
 
     // Continuous floating-point progress (0 ... items.count - 1) shared by Poker Deck & Gear Ruler!
     @State private var deckProgress: CGFloat = 0
+    @State private var didCenterOnToday: Bool = false
     @State private var selectedBillForDetail: RecurringBill? = nil
     @State private var showRecurringList: Bool = false
 
@@ -50,6 +51,14 @@ struct OverviewTabView: View {
         .sheet(isPresented: $showRecurringList) {
             NavigationStack {
                 RecurringListView()
+            }
+        }
+        .onAppear {
+            if !didCenterOnToday {
+                didCenterOnToday = true
+                if let todayIdx = deckItems.firstIndex(where: { $0.dayOffsetFromToday == 0 }) {
+                    deckProgress = CGFloat(todayIdx)
+                }
             }
         }
         .onChange(of: deckItems.count) { _, newCount in
@@ -611,43 +620,46 @@ struct PokerFanReceiptDeckView: View {
         .frame(maxWidth: .infinity)
         .contentShape(Rectangle())
         .gesture(
-            DragGesture(minimumDistance: 6)
-                .onChanged { value in
-                    guard count > 1 else { return }
+            HorizontalPanGesture(
+                horizontalBias: 0.9,
+                onChanged: { translation, _ in
                     if dragStartProgress == nil {
                         dragStartProgress = progress
                         lastCrossedInt = Int(progress.rounded())
                     }
                     let start = dragStartProgress ?? 0
-                    let raw = start - value.translation.width / 168.0
-                    let maxP = CGFloat(count - 1)
-                    // Elastic rubber-banding beyond edges
+                    let raw = start - translation.width / 155.0
+                    let maxP = CGFloat(max(count - 1, 0))
+                    // Smooth elastic rubber-banding beyond edges (also works nicely when count == 1!)
                     let clamped: CGFloat
                     if raw < 0 {
-                        clamped = raw * 0.25
+                        clamped = raw * 0.28
                     } else if raw > maxP {
-                        clamped = maxP + (raw - maxP) * 0.25
+                        clamped = maxP + (raw - maxP) * 0.28
                     } else {
                         clamped = raw
                     }
                     progress = clamped
 
-                    let rounded = min(max(Int(clamped.rounded()), 0), count - 1)
-                    if rounded != lastCrossedInt {
-                        lastCrossedInt = rounded
-                        store.hapticSelection()
+                    if count > 1 {
+                        let rounded = min(max(Int(clamped.rounded()), 0), count - 1)
+                        if rounded != lastCrossedInt {
+                            lastCrossedInt = rounded
+                            store.hapticSelection()
+                        }
                     }
-                }
-                .onEnded { value in
-                    guard count > 1 else { return }
+                },
+                onEnded: { translation, velocity in
                     let start = dragStartProgress ?? progress
                     dragStartProgress = nil
-                    let predicted = start - value.predictedEndTranslation.width / 168.0
-                    let target = min(max(predicted.rounded(), 0), CGFloat(count - 1))
+                    let maxP = CGFloat(max(count - 1, 0))
+                    let projected = start - (translation.width + velocity.x * 0.16) / 155.0
+                    let target = min(max(projected.rounded(), 0), maxP)
                     withAnimation(.interpolatingSpring(stiffness: 220, damping: 23)) {
                         progress = target
                     }
                 }
+            )
         )
     }
 
@@ -848,21 +860,21 @@ struct GearRatchetRulerScrubber: View {
         }
         .contentShape(Rectangle())
         .gesture(
-            DragGesture(minimumDistance: 2)
-                .onChanged { value in
-                    guard items.count > 1 else { return }
+            HorizontalPanGesture(
+                horizontalBias: 0.85,
+                onChanged: { translation, _ in
                     if dragStartProgress == nil {
                         dragStartProgress = progress
                         lastGearSubTick = Int((progress * 5.0).rounded())
                     }
                     let start = dragStartProgress ?? 0
-                    let raw = start - value.translation.width / stepSpacing
-                    let maxP = CGFloat(items.count - 1)
+                    let raw = start - translation.width / stepSpacing
+                    let maxP = CGFloat(max(items.count - 1, 0))
                     let clamped: CGFloat
                     if raw < 0 {
-                        clamped = raw * 0.22
+                        clamped = raw * 0.25
                     } else if raw > maxP {
-                        clamped = maxP + (raw - maxP) * 0.22
+                        clamped = maxP + (raw - maxP) * 0.25
                     } else {
                         clamped = raw
                     }
@@ -873,22 +885,23 @@ struct GearRatchetRulerScrubber: View {
                     if subTick != lastGearSubTick {
                         lastGearSubTick = subTick
                         if subTick % 5 == 0 {
-                            store.hapticGearTick(intensity: 0.85) // Heavy major notch click
+                            store.hapticGearTick(intensity: 0.85)
                         } else {
-                            store.hapticGearTick(intensity: 0.36) // Crisp fine gear tooth click
+                            store.hapticGearTick(intensity: 0.36)
                         }
                     }
-                }
-                .onEnded { value in
-                    guard items.count > 1 else { return }
+                },
+                onEnded: { translation, velocity in
                     let start = dragStartProgress ?? progress
                     dragStartProgress = nil
-                    let predicted = start - value.predictedEndTranslation.width / stepSpacing
-                    let target = min(max(predicted.rounded(), 0), CGFloat(items.count - 1))
+                    let maxP = CGFloat(max(items.count - 1, 0))
+                    let projected = start - (translation.width + velocity.x * 0.14) / stepSpacing
+                    let target = min(max(projected.rounded(), 0), maxP)
                     withAnimation(.interpolatingSpring(stiffness: 230, damping: 24)) {
                         progress = target
                     }
                 }
+            )
         )
     }
 }

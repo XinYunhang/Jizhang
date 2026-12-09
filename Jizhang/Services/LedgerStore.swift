@@ -596,20 +596,60 @@ final class LedgerStore {
     }
 
     // MARK: - Overview 3D Poker-Fan Ticket Deck (Notion #2 Priority Logic!)
-    // Priority:
-    // 1. If the day has active recurring bills -> prioritize recurring bill on top, stack other bills/txs tilted underneath!
-    // 2. Else if the day has expenses -> show the EARLIEST expense of that day on top, stack remaining tilted underneath!
-    // 3. Else (Today empty) -> show empty placeholder card.
+    // Includes:
+    // 1. Past days (within last 45 days) that have expenses (earliest expense on top + tilted back icons)
+    // 2. Today (prioritizing active recurring bills due today first, else earliest expense today, else empty card)
+    // 3. Upcoming future days with active recurring bills (or future logged transactions)
 
     func ticketDeckItems() -> [TicketDeckItem] {
         let today = calendar.startOfDay(for: Date())
+        let cutoffPast = calendar.date(byAdding: .day, value: -45, to: today) ?? today
         var result: [TicketDeckItem] = []
 
-        // Today card
+        // 1. Past days with expenses (sorted oldest -> newest leading up to Today)
+        let pastExpenses = transactions.filter {
+            $0.kind == .expense &&
+            calendar.startOfDay(for: $0.date) < today &&
+            calendar.startOfDay(for: $0.date) >= cutoffPast
+        }
+        let pastGrouped = Dictionary(grouping: pastExpenses) { calendar.startOfDay(for: $0.date) }
+        for day in pastGrouped.keys.sorted() {
+            guard let dayList = pastGrouped[day]?.sorted(by: { $0.date < $1.date }),
+                  let earliest = dayList.first else { continue }
+            let offset = calendar.dateComponents([.day], from: today, to: day).day ?? 0
+            let sum = dayList.reduce(0) { $0 + toBase($1.amount, currency: $1.currency) }
+            let leadCat = category(for: earliest.categoryID)
+            let leadHex = earliest.brandID != nil ? BrandCatalog.accentHex(for: earliest.brandID) : leadCat.colorHex
+            let primary = StackedIconBadge(brandID: earliest.brandID, sfSymbol: leadCat.sfSymbol, hex: leadHex)
+            let back: [StackedIconBadge] = dayList.dropFirst().prefix(2).map { tx in
+                let c = category(for: tx.categoryID)
+                return StackedIconBadge(brandID: tx.brandID, sfSymbol: c.sfSymbol, hex: tx.brandID != nil ? BrandCatalog.accentHex(for: tx.brandID) : c.colorHex)
+            }
+            let title = dayList.count > 1 ? "\(earliest.title) 等 \(dayList.count) 笔" : earliest.title
+            result.append(TicketDeckItem(
+                id: "past_\(Int(day.timeIntervalSince1970))",
+                date: day,
+                dayOffsetFromToday: offset,
+                title: title,
+                subtitle: formattedShortDateWeekday(day),
+                baseAmount: sum,
+                originalAmount: nil,
+                originalCurrency: nil,
+                countText: "\(dayList.count) 笔",
+                primaryIcon: primary,
+                backIcons: back,
+                accentHex: leadHex,
+                isUpcomingBill: false,
+                recurringBillID: nil,
+                isEmptyTodayPlaceholder: false
+            ))
+        }
+
+        // 2. Today card (priority: recurring bills due today -> earliest expense today -> empty placeholder)
         let todayBills = activeRecurringBills.filter { calendar.isDate($0.nextDueDate, inSameDayAs: today) }
         let todayExpensesAsc = transactions
             .filter { calendar.isDate($0.date, inSameDayAs: today) && $0.kind == .expense }
-            .sorted { $0.date < $1.date } // Earliest first!
+            .sorted { $0.date < $1.date }
 
         if !todayBills.isEmpty {
             let lead = todayBills[0]
@@ -690,7 +730,7 @@ final class LedgerStore {
             ))
         }
 
-        // Future days with active recurring bills (strictly after today)
+        // 3. Future days with active recurring bills (strictly after today)
         let futureBills = activeRecurringBills.filter { calendar.startOfDay(for: $0.nextDueDate) > today }
         let grouped = Dictionary(grouping: futureBills) { calendar.startOfDay(for: $0.nextDueDate) }
         for day in grouped.keys.sorted() {

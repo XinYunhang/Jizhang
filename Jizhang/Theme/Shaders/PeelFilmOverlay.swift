@@ -44,31 +44,31 @@ struct PeelFilmOverlay: View {
                 }
                 .contentShape(Rectangle())
                 .gesture(
-                    DragGesture(minimumDistance: 4)
-                        .onChanged { value in
+                    HorizontalPanGesture(
+                        horizontalBias: 0.65,
+                        leftwardOnly: true,
+                        onChanged: { translation, _ in
                             if !isDragging {
                                 isDragging = true
                                 lastCrackleBucket = 0
                             }
-                            let dx = max(0, -value.translation.width)
+                            let dx = max(0, -translation.width)
                             let rawProg = min(max(dx / max(w * 0.92, 64), 0), 1.08)
                             peelProgress = rawProg
 
-                            // Natural diagonal tilt follows finger Y relative to start
-                            let dy = value.translation.height
+                            let dy = translation.height
                             let targetAngle = max(-0.42, min(0.42, dy / max(h * 1.25, 72)))
                             peelAngle = targetAngle
 
-                            // Progressive delicate peel-crackle haptic every ~8% of pull
                             let bucket = Int(rawProg / 0.08)
                             if bucket != lastCrackleBucket {
                                 lastCrackleBucket = bucket
                                 onHaptic?()
                             }
-                        }
-                        .onEnded { value in
+                        },
+                        onEnded: { translation, velocity in
                             isDragging = false
-                            let velocityBoost = max(0, -value.predictedEndTranslation.width) / max(w, 100)
+                            let velocityBoost = max(0, -(translation.width + velocity.x * 0.15)) / max(w, 100)
                             if peelProgress >= peelThreshold || velocityBoost > 0.88 {
                                 withAnimation(.spring(response: 0.36, dampingFraction: 0.84)) {
                                     peelProgress = 1.18
@@ -89,6 +89,7 @@ struct PeelFilmOverlay: View {
                                 }
                             }
                         }
+                    )
                 )
             }
         }
