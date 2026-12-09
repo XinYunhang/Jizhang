@@ -1,6 +1,7 @@
 import Foundation
 import AppIntents
 import UIKit
+import WidgetKit
 
 extension Notification.Name {
     static let jizhangLedgerDidUpdateExternally = Notification.Name("com.xinyunhang.jizhang.ledgerDidUpdateExternally")
@@ -40,7 +41,7 @@ struct ScanReceiptAppIntent: AppIntent {
             kind: parsed.kind,
             amount: parsed.amount,
             currency: parsed.currency,
-            date: Calendar.current.startOfDay(for: parsed.date),
+            date: parsed.date,
             categoryID: parsed.categoryID,
             accountID: parsed.accountID,
             title: parsed.title,
@@ -75,6 +76,7 @@ struct ScanReceiptAppIntent: AppIntent {
 
         await MainActor.run {
             NotificationCenter.default.post(name: .jizhangLedgerDidUpdateExternally, object: nil)
+            WidgetCenter.shared.reloadAllTimelines()
         }
 
         let catName = updated.categories.first(where: { $0.id == tx.categoryID })?.name ?? "其他"

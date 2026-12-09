@@ -261,7 +261,7 @@ enum AIProviderKind: String, Codable, CaseIterable, Identifiable {
 
     var defaultModelID: String {
         switch self {
-        case .deepseek: return "deepseek-chat"
+        case .deepseek: return "deepseek-flash"
         case .openaiCompatible: return "gpt-4o-mini"
         case .gemini: return "gemini-2.5-flash"
         }
@@ -314,12 +314,12 @@ struct AppSettings: Codable, Equatable {
     var networkEnabled: Bool = true
     var autoUpdateRatesOnLaunch: Bool = true
 
-    // AI Assistant (Default: DeepSeek API)
+    // AI Assistant (Default: DeepSeek V4.1 Flash -> deepseek-flash)
     var aiProvider: AIProviderKind = .deepseek
     var aiBaseURL: String = "https://api.deepseek.com"
     var aiAPIKey: String = ""
     var useAIAssistant: Bool = true
-    var aiModelID: String = "deepseek-chat"
+    var aiModelID: String = "deepseek-flash"
 
     // Free Cloudflare Workers MCP Cloud Sync
     var mcpServerURL: String = ""
@@ -357,7 +357,7 @@ struct AssistantMessage: Identifiable, Hashable {
     let id: UUID = UUID()
     let isUser: Bool
     let text: String
-    var parsedReceipt: ParsedReceiptResult? = nil
-    var receiptSaved: Bool = false
+    var parsedReceipts: [ParsedReceiptResult] = []
+    var savedReceiptIDs: Set<UUID> = []
     let timestamp: Date = Date()
 }

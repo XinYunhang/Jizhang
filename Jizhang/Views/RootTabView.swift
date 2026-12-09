@@ -31,6 +31,9 @@ struct RootTabView: View {
                         },
                         onOpenAssistant: {
                             showAssistantSheet = true
+                        },
+                        onOpenSettings: {
+                            showSettingsSheet = true
                         }
                     )
                 }
@@ -51,9 +54,6 @@ struct RootTabView: View {
 
                 Tab("钱包", systemImage: "wallet.bifold", value: RootTab.wallet) {
                     WalletTabView(
-                        onOpenSettings: {
-                            showSettingsSheet = true
-                        },
                         onOpenAddForAccount: { accID, kind in
                             addPreselectedAccountID = accID
                             addInitialKind = kind
@@ -106,6 +106,14 @@ struct RootTabView: View {
             if requested {
                 store.pendingShortcutScanRequested = false
                 showAssistantSheet = true
+            }
+        }
+        .onChange(of: store.pendingQuickAddRequested) { _, requested in
+            if requested {
+                store.pendingQuickAddRequested = false
+                addPreselectedAccountID = nil
+                addInitialKind = .expense
+                showAddSheet = true
             }
         }
         .onOpenURL { url in

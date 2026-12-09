@@ -56,30 +56,30 @@ static float voronoiCaustic(float2 uv, float t) {
     float ripple = sin(length(p - float2(0.5 * aspect, 0.42)) * 22.0 - t * 2.2) * 0.5 + 0.5;
     float rippleGlow = pow(ripple, 5.0) * 0.16;
 
-    float web = clamp(c1 * 0.78 + c2 * 0.45 + rippleGlow, 0.0, 1.0);
+    float web = clamp(c1 * 0.62 + c2 * 0.34 + rippleGlow * 0.65, 0.0, 1.0);
 
     // Subtle specular glass rim around edges
     float2 edgeDist = min(uv, 1.0 - uv);
-    float rim = smoothstep(0.065, 0.0, min(edgeDist.x, edgeDist.y)) * 0.42;
+    float rim = smoothstep(0.06, 0.0, min(edgeDist.x, edgeDist.y)) * 0.32;
 
-    // Rich depth gradient (cool water glass light vs deep oceanic dark)
-    half3 lightTop = half3(0.82h, 0.885h, 0.945h);
-    half3 lightBot = half3(0.91h, 0.945h, 0.985h);
+    // Softened high-readability depth gradient (crisp light frosted water glass vs calm oceanic dark)
+    half3 lightTop = half3(0.865h, 0.905h, 0.955h);
+    half3 lightBot = half3(0.935h, 0.958h, 0.988h);
     half3 baseLight = mix(lightTop, lightBot, half(uv.y));
 
-    half3 darkTop = half3(0.08h, 0.125h, 0.185h);
-    half3 darkBot = half3(0.12h, 0.165h, 0.235h);
+    half3 darkTop = half3(0.085h, 0.120h, 0.175h);
+    half3 darkBot = half3(0.115h, 0.155h, 0.215h);
     half3 baseDark = mix(darkTop, darkBot, half(uv.y));
 
     half3 base = mix(baseLight, baseDark, half(isDark));
 
-    // Chromatic water caustic highlight (pure white core + aqua/sky fringe)
-    half3 causticLight = mix(half3(0.70h, 0.91h, 1.0h), half3(1.0h, 1.0h, 1.0h), half(c1));
-    half3 causticDark  = mix(half3(0.24h, 0.62h, 0.92h), half3(0.76h, 0.93h, 1.0h), half(c1));
+    // Gentle chromatic water caustic highlight (keeps foreground text & icons razor-sharp)
+    half3 causticLight = mix(half3(0.78h, 0.93h, 1.0h), half3(1.0h, 1.0h, 1.0h), half(c1));
+    half3 causticDark  = mix(half3(0.24h, 0.56h, 0.84h), half3(0.68h, 0.88h, 0.98h), half(c1));
     half3 hi = mix(causticLight, causticDark, half(isDark));
 
-    half intensity = mix(0.84h, 0.52h, half(isDark));
-    half3 finalRGB = mix(base, hi, half(clamp(web * float(intensity) + rim * 0.65, 0.0, 1.0)));
+    half intensity = mix(0.56h, 0.34h, half(isDark));
+    half3 finalRGB = mix(base, hi, half(clamp(web * float(intensity) + rim * 0.55, 0.0, 1.0)));
 
     return half4(finalRGB, color.a);
 }

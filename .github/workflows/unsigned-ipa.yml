@@ -47,20 +47,33 @@ jobs:
             PROVISIONING_PROFILE_SPECIFIER="" \
             | tee "$RUNNER_TEMP/archive.log"
 
-      - name: Package unsigned IPA
+      - name: Package Full & AppOnly unsigned IPAs
         run: |
           set -euo pipefail
           APP="$RUNNER_TEMP/Jizhang.xcarchive/Products/Applications/Jizhang.app"
-          mkdir -p "$RUNNER_TEMP/Payload"
-          cp -R "$APP" "$RUNNER_TEMP/Payload/"
-          cd "$RUNNER_TEMP"
-          ditto -c -k --sequesterRsrc --keepParent Payload Jizhang-unsigned.ipa
 
-      - name: Upload Unsigned IPA
+          # 1. Full IPA (includes JizhangWidget.appex)
+          mkdir -p "$RUNNER_TEMP/Full/Payload"
+          cp -R "$APP" "$RUNNER_TEMP/Full/Payload/"
+          (cd "$RUNNER_TEMP/Full" && ditto -c -k --sequesterRsrc --keepParent Payload "$RUNNER_TEMP/Jizhang-Full-unsigned.ipa")
+
+          # 2. AppOnly IPA (PlugIns stripped single-target fallback)
+          mkdir -p "$RUNNER_TEMP/AppOnly/Payload"
+          cp -R "$APP" "$RUNNER_TEMP/AppOnly/Payload/"
+          rm -rf "$RUNNER_TEMP/AppOnly/Payload/Jizhang.app/PlugIns"
+          (cd "$RUNNER_TEMP/AppOnly" && ditto -c -k --sequesterRsrc --keepParent Payload "$RUNNER_TEMP/Jizhang-AppOnly-unsigned.ipa")
+
+      - name: Upload Full Unsigned IPA
         uses: actions/upload-artifact@v4
         with:
-          name: Jizhang-unsigned-ipa
-          path: ${{ runner.temp }}/Jizhang-unsigned.ipa
+          name: Jizhang-Full-unsigned-ipa
+          path: ${{ runner.temp }}/Jizhang-Full-unsigned.ipa
+
+      - name: Upload AppOnly Unsigned IPA
+        uses: actions/upload-artifact@v4
+        with:
+          name: Jizhang-AppOnly-unsigned-ipa
+          path: ${{ runner.temp }}/Jizhang-AppOnly-unsigned.ipa
 
       - name: Upload archive log
         if: always()

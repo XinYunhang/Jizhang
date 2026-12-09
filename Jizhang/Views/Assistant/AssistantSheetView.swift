@@ -11,6 +11,7 @@ struct AssistantSheetView: View {
     @State private var pickedPhoto: PhotosPickerItem? = nil
 
     private let quickPrompts = [
+        "早饭煎饼 12 微信，瑞幸 12.9 支付宝",
         "这个月花了多少?",
         "预算还剩多少?",
         "钱都花在哪儿了?",
@@ -19,9 +20,12 @@ struct AssistantSheetView: View {
 
     private var modeSubtitle: String {
         if store.settings.useAIAssistant && store.settings.networkEnabled && !store.settings.aiAPIKey.isEmpty {
+            if store.settings.aiProvider == .deepseek && store.settings.aiModelID == "deepseek-flash" {
+                return "DeepSeek V4.1 Flash (deepseek-flash) · 原生看图"
+            }
             return "\(store.settings.aiProvider.rawValue) · \(store.settings.aiModelID)"
         }
-        return "DeepSeek（未填 Key 时用本机问答 + 视觉识图）"
+        return "DeepSeek V4.1 Flash（未填 Key 时用本机问答 + 视觉识图）"
     }
 
     var body: some View {
@@ -73,9 +77,35 @@ struct AssistantSheetView: View {
                                     if !msg.isUser { Spacer(minLength: 36) }
                                 }
 
-                                // Interactive One-Tap Receipt Card when AI scanned an image!
-                                if let receipt = msg.parsedReceipt {
-                                    parsedReceiptCard(receipt, messageID: msg.id, isSaved: msg.receiptSaved)
+                                // Interactive One-Tap / Multi-Item Receipt Cards
+                                if !msg.parsedReceipts.isEmpty {
+                                    let unsavedCount = msg.parsedReceipts.filter { !msg.savedReceiptIDs.contains($0.id) }.count
+
+                                    ForEach(msg.parsedReceipts) { receipt in
+                                        parsedReceiptCard(
+                                            receipt,
+                                            messageID: msg.id,
+                                            isSaved: msg.savedReceiptIDs.contains(receipt.id)
+                                        )
+                                    }
+
+                                    if msg.parsedReceipts.count > 1 && unsavedCount > 0 {
+                                        Button {
+                                            store.commitAllParsedReceipts(in: msg.id)
+                                        } label: {
+                                            HStack(spacing: 6) {
+                                                Image(systemName: "checkmark.circle.fill")
+                                                Text("全部一键入账（\(unsavedCount) 笔）")
+                                            }
+                                            .font(.system(size: 14, weight: .bold))
+                                            .foregroundStyle(.white)
+                                            .frame(maxWidth: .infinity)
+                                            .frame(height: 42)
+                                            .background(Capsule().fill(AppTheme.incomeGreen))
+                                        }
+                                        .buttonStyle(.plain)
+                                        .padding(.trailing, 24)
+                                    }
                                 }
                             }
                             .id(msg.id)
@@ -85,7 +115,7 @@ struct AssistantSheetView: View {
                             HStack {
                                 HStack(spacing: 8) {
                                     ProgressView()
-                                    Text("DeepSeek 正在识别分析...")
+                                    Text("DeepSeek V4.1 Flash 正在识别分析...")
                                         .font(.system(size: 13))
                                         .foregroundStyle(.secondary)
                                 }
@@ -156,7 +186,7 @@ struct AssistantSheetView: View {
                         .background(Circle().fill(AppTheme.cardSurface(colorScheme)))
                 }
 
-                TextField("问账本，或点左侧识图记账...", text: $inputText)
+                TextField("一句话记多笔，或问账本...", text: $inputText)
                     .font(.system(size: 15))
                     .padding(.horizontal, 16)
                     .frame(height: 46)
@@ -201,30 +231,32 @@ struct AssistantSheetView: View {
                 BrandIconView(brandID: receipt.brandID, fallbackSymbol: cat.sfSymbol, fallbackHex: cat.colorHex, size: 42, cornerRadius: 12)
                 VStack(alignment: .leading, spacing: 2) {
                     Text(receipt.title).font(.system(size: 15, weight: .bold))
-                    Text("\(cat.name) · \(store.formattedMonthDay(receipt.date))\(acc != nil ? " · \(acc!.name)" : "")")
+                    Text("\(cat.name) · \(store.formattedDateTime(receipt.date))\(acc != nil ? " · \(acc!.name)" : "")")
                         .font(.system(size: 12))
                         .foregroundStyle(.secondary)
+                        .lineLimit(1)
                 }
                 Spacer()
                 Text(store.formatAmount(isIncome ? receipt.amount : -receipt.amount, currency: receipt.currency, forceVisible: true, signed: true))
                     .font(.system(size: 17, weight: .heavy, design: .rounded))
-                    .foregroundStyle(isIncome ? AppTheme.incomeGreen : Color(hex: "#D93829"))
+                    .monospacedDigit()
+                    .foregroundStyle(isIncome ? AppTheme.incomeGreen : AppTheme.expenseCoral)
             }
 
             if isSaved {
                 HStack(spacing: 6) {
                     Image(systemName: "checkmark.circle.fill").foregroundStyle(AppTheme.incomeGreen)
-                    Text("已自动记入账本").font(.system(size: 13, weight: .semibold)).foregroundStyle(AppTheme.incomeGreen)
+                    Text("已记入账本").font(.system(size: 13, weight: .semibold)).foregroundStyle(AppTheme.incomeGreen)
                 }
             } else {
                 Button {
                     store.commitParsedReceipt(receipt, messageID: messageID)
                 } label: {
-                    Text("确认一键入账")
+                    Text("确认入账")
                         .font(.system(size: 14, weight: .bold))
                         .foregroundStyle(.white)
                         .frame(maxWidth: .infinity)
-                        .frame(height: 40)
+                        .frame(height: 38)
                         .background(Capsule().fill(AppTheme.budgetAccent))
                 }
                 .buttonStyle(.plain)

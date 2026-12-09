@@ -101,21 +101,22 @@ enum LocalAssistantEngine {
     }
 }
 
-// MARK: - AI Assistant Client (Default: DeepSeek API + OpenAI Compatible + Gemini)
+// MARK: - AI Assistant Client (Default: DeepSeek V4.1 Flash `deepseek-flash` with Native Vision!)
 
 enum AIAssistantClient {
     static func models(for provider: AIProviderKind) -> [(id: String, name: String, desc: String)] {
         switch provider {
         case .deepseek:
             return [
-                ("deepseek-chat", "DeepSeek V3 (deepseek-chat)", "默认推荐：响应快、中文账单理解精准、成本极低"),
-                ("deepseek-reasoner", "DeepSeek R1 (deepseek-reasoner)", "深度推理：适合复杂消费趋势分析与规划"),
+                ("deepseek-flash", "DeepSeek V4.1 Flash (deepseek-flash)", "默认推荐：原生多模态看图识账、1M 上下文、速度极快"),
+                ("deepseek-chat", "DeepSeek Chat", "通用对话模型"),
+                ("deepseek-reasoner", "DeepSeek Reasoner", "深度推理，适合复杂财务复盘分析"),
             ]
         case .openaiCompatible:
             return [
                 ("gpt-4o-mini", "GPT-4o Mini", "支持原生视觉与文本，速度快"),
                 ("gpt-4o", "GPT-4o", "高精度多模态识图与问答"),
-                ("qwen-vl-max", "Qwen-VL Max (通义千问视觉)", "中文小票截图识图极强"),
+                ("qwen-vl-max", "Qwen-VL Max (通义千问视觉)", "中文小票截图识图强"),
             ]
         case .gemini:
             return [
@@ -127,7 +128,7 @@ enum AIAssistantClient {
 
     static func askChat(settings: AppSettings, ledgerContext: String, question: String) async -> String {
         let key = settings.aiAPIKey.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !key.isEmpty else { return "尚未配置 API Key，请先在「设置 -> AI 助手」填写 DeepSeek API Key。" }
+        guard !key.isEmpty else { return "尚未配置 API Key，请先在「设置 -> AI 助手与识图」填写 DeepSeek API Key。" }
 
         let systemPrompt = "你是用户的私人记账助手，请仅基于下面提供的脱敏账本摘要，用简洁自然的中文回答问题，不要编造不存在的数据。\n\n\(ledgerContext)"
 
@@ -139,13 +140,15 @@ enum AIAssistantClient {
                 model: settings.aiModelID,
                 systemPrompt: systemPrompt,
                 userPrompt: question,
+                imageDataURL: nil,
                 jsonMode: false
             )
         case .gemini:
             return await callGemini(
                 apiKey: key,
                 model: settings.aiModelID,
-                prompt: "\(systemPrompt)\n\n用户问题：\(question)"
+                prompt: "\(systemPrompt)\n\n用户问题：\(question)",
+                jpegBase64: nil
             )
         }
     }
@@ -156,6 +159,7 @@ enum AIAssistantClient {
         model: String,
         systemPrompt: String,
         userPrompt: String,
+        imageDataURL: String?,
         jsonMode: Bool
     ) async -> String {
         var cleanBase = baseURL.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -167,14 +171,24 @@ enum AIAssistantClient {
         request.httpMethod = "POST"
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         request.setValue("Bearer \(apiKey)", forHTTPHeaderField: "Authorization")
-        request.timeoutInterval = 25
+        request.timeoutInterval = 30
+
+        let userContent: Any
+        if let imageDataURL {
+            userContent = [
+                ["type": "text", "text": userPrompt],
+                ["type": "image_url", "image_url": ["url": imageDataURL]],
+            ]
+        } else {
+            userContent = userPrompt
+        }
 
         var payload: [String: Any] = [
             "model": model,
             "temperature": jsonMode ? 0.1 : 0.4,
             "messages": [
                 ["role": "system", "content": systemPrompt],
-                ["role": "user", "content": userPrompt],
+                ["role": "user", "content": userContent],
             ],
         ]
         if jsonMode {
@@ -204,18 +218,20 @@ enum AIAssistantClient {
         }
     }
 
-    private static func callGemini(apiKey: String, model: String, prompt: String) async -> String {
+    static func callGemini(apiKey: String, model: String, prompt: String, jpegBase64: String?) async -> String {
         guard let url = URL(string: "https://generativelanguage.googleapis.com/v1beta/models/\(model):generateContent?key=\(apiKey)") else {
             return "Gemini API 地址无效。"
         }
         var request = URLRequest(url: url)
         request.httpMethod = "POST"
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        request.timeoutInterval = 25
+        request.timeoutInterval = 30
 
-        let payload: [String: Any] = [
-            "contents": [["role": "user", "parts": [["text": prompt]]]]
-        ]
+        var parts: [[String: Any]] = [["text": prompt]]
+        if let jpegBase64 {
+            parts.append(["inline_data": ["mime_type": "image/jpeg", "data": jpegBase64]])
+        }
+        let payload: [String: Any] = ["contents": [["role": "user", "parts": parts]]]
         guard let body = try? JSONSerialization.data(withJSONObject: payload) else { return "请求序列化失败。" }
         request.httpBody = body
 
@@ -227,8 +243,8 @@ enum AIAssistantClient {
             if let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
                let candidates = json["candidates"] as? [[String: Any]],
                let content = candidates.first?["content"] as? [String: Any],
-               let parts = content["parts"] as? [[String: Any]],
-               let text = parts.first?["text"] as? String {
+               let respParts = content["parts"] as? [[String: Any]],
+               let text = respParts.first?["text"] as? String {
                 return text.trimmingCharacters(in: .whitespacesAndNewlines)
             }
             return "未解析到有效回答。"
@@ -238,10 +254,27 @@ enum AIAssistantClient {
     }
 }
 
-// MARK: - AI Receipt Vision OCR + DeepSeek Structured Extraction
+// MARK: - DeepSeek V4.1 Flash Native Vision + Multi-Transaction Natural Language Parser
 
 enum ReceiptScannerService {
-    /// Step 1: Apple Native On-Device Vision OCR (Chinese + English, accurate, <0.2s)
+    /// Resize image cleanly to max 1280px and JPEG compress for fast, low-cost DeepSeek V4.1 Flash vision calls
+    static func compressToJPEGBase64(_ image: UIImage, maxSide: CGFloat = 1280) -> String? {
+        let size = image.size
+        let longest = max(size.width, size.height)
+        let targetImage: UIImage
+        if longest > maxSide && longest > 0 {
+            let scale = maxSide / longest
+            let newSize = CGSize(width: size.width * scale, height: size.height * scale)
+            let renderer = UIGraphicsImageRenderer(size: newSize)
+            targetImage = renderer.image { _ in image.draw(in: CGRect(origin: .zero, size: newSize)) }
+        } else {
+            targetImage = image
+        }
+        guard let jpegData = targetImage.jpegData(compressionQuality: 0.72) else { return nil }
+        return jpegData.base64EncodedString()
+    }
+
+    /// Apple Native On-Device Vision OCR fallback
     static func recognizeText(from image: UIImage) async -> String {
         guard let cgImage = image.cgImage else { return "" }
         return await withCheckedContinuation { continuation in
@@ -256,41 +289,19 @@ enum ReceiptScannerService {
 
             let handler = VNImageRequestHandler(cgImage: cgImage, options: [:])
             DispatchQueue.global(qos: .userInitiated).async {
-                do {
-                    try handler.perform([request])
-                } catch {
-                    continuation.resume(returning: "")
-                }
+                do { try handler.perform([request]) } catch { continuation.resume(returning: "") }
             }
         }
     }
 
-    /// Step 2: Parse OCR text with DeepSeek API (default) or smart offline fallback
-    static func parseReceipt(image: UIImage, snapshot: LedgerSnapshot) async -> ParsedReceiptResult {
-        let ocrText = await recognizeText(from: image)
+    /// Parse receipt/payment screenshot using DeepSeek V4.1 Flash (`deepseek-flash`) native Vision first,
+    /// returning 1 or more transactions! Automatically falls back to Apple local Vision OCR if offline or no API Key.
+    static func parseReceipts(image: UIImage, snapshot: LedgerSnapshot) async -> [ParsedReceiptResult] {
         let settings = snapshot.settings
         let apiKey = settings.aiAPIKey.trimmingCharacters(in: .whitespacesAndNewlines)
 
-        // Try DeepSeek / AI structured JSON extraction first when API key is present & network enabled
-        if settings.networkEnabled && !apiKey.isEmpty && !ocrText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            let categoriesDesc = snapshot.categories.map { "\($0.id):\($0.name)(\($0.kind.rawValue))" }.joined(separator: ", ")
-            let accountsDesc = snapshot.accounts.map { $0.name }.joined(separator: ", ")
-            let todayStr = Self.ymdString(Date())
-
-            let sys = """
-            你是精准的中文记账识图解析引擎。根据提供的支付截图或消费小票 OCR 文本，提取出单笔账单信息并严格输出一个 JSON 对象，不要输出任何 markdown 或多余文字。
-            JSON 字段要求：
-            - kind: "expense" 或 "income"
-            - amount: 数字（正数金额，单位元）
-            - currency: "CNY" | "USD" | "EUR" | "HKD" | "JPY" | "GBP" | "TRY"
-            - title: 简短消费标题（如"瑞幸咖啡"、"午饭"、"地铁"）
-            - merchant: 商户名（可为 null）
-            - categoryID: 从以下分类 id 中选最匹配的一个：\(categoriesDesc)
-            - accountName: 尽量匹配用户已有账户：[\(accountsDesc)]，或识别支付方式（微信/支付宝/招商银行等）
-            - date: "YYYY-MM-DD" 格式（未识别到日期时用今天 \(todayStr)）
-            - note: 简短备注（可为空字符串）
-            """
-
+        if settings.networkEnabled && !apiKey.isEmpty, let b64 = compressToJPEGBase64(image) {
+            let sys = buildStructuredExtractionPrompt(snapshot: snapshot, sourceDesc: "用户上传的支付截图或消费小票图片")
             let rawReply: String
             switch settings.aiProvider {
             case .deepseek, .openaiCompatible:
@@ -299,126 +310,251 @@ enum ReceiptScannerService {
                     apiKey: apiKey,
                     model: settings.aiModelID,
                     systemPrompt: sys,
-                    userPrompt: "OCR 文本如下：\n\(ocrText)",
+                    userPrompt: "请直接看图识别所有账单消费或收入记录，严格按 JSON 返回。",
+                    imageDataURL: "data:image/jpeg;base64,\(b64)",
                     jsonMode: true
                 )
             case .gemini:
-                rawReply = await AIAssistantClient.askChat(
-                    settings: settings,
-                    ledgerContext: sys,
-                    question: "OCR 文本如下：\n\(ocrText)"
+                rawReply = await AIAssistantClient.callGemini(
+                    apiKey: apiKey,
+                    model: settings.aiModelID,
+                    prompt: "\(sys)\n\n请直接看图识别所有账单记录，严格按 JSON 返回。",
+                    jpegBase64: b64
                 )
             }
 
-            if let parsed = decodeJSONReceipt(rawReply, ocrText: ocrText, snapshot: snapshot) {
-                return parsed
+            let parsedList = decodeJSONReceiptList(rawReply, fallbackText: "", snapshot: snapshot)
+            if !parsedList.isEmpty {
+                return parsedList
             }
         }
 
-        // Offline local parser fallback (works even without API Key or offline!)
-        return parseOffline(ocrText: ocrText, snapshot: snapshot)
+        // Fallback: Apple on-device Vision OCR + offline parser
+        let ocrText = await recognizeText(from: image)
+        let single = parseOffline(ocrText: ocrText, snapshot: snapshot)
+        return single.amount > 0 ? [single] : []
     }
 
-    private static func decodeJSONReceipt(_ raw: String, ocrText: String, snapshot: LedgerSnapshot) -> ParsedReceiptResult? {
-        // Strip markdown code fences if present
+    /// Convenience single-result wrapper (used by Shortcuts & Quick Add sheet)
+    static func parseReceipt(image: UIImage, snapshot: LedgerSnapshot) async -> ParsedReceiptResult {
+        if let first = await parseReceipts(image: image, snapshot: snapshot).first {
+            return first
+        }
+        return ParsedReceiptResult(
+            kind: .expense, amount: 0, currency: snapshot.settings.baseCurrency,
+            title: "未识别", merchantName: nil, categoryID: "food", accountID: snapshot.accounts.first?.id,
+            brandID: nil, date: Date(), note: "", rawOCRText: "", usedAI: false
+        )
+    }
+
+    /// Detect if a chat message is a bookkeeping entry (e.g. "早饭煎饼 12 微信，中午瑞幸 12.9 支付宝")
+    static func looksLikeBookkeepingInput(_ text: String) -> Bool {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.contains("多少") || trimmed.contains("?") || trimmed.contains("？") || trimmed.contains("分析") || trimmed.contains("怎么") {
+            return false
+        }
+        let hasNumber = trimmed.range(of: #"\d+(?:\.\d{1,2})?"#, options: .regularExpression) != nil
+        return hasNumber && trimmed.count >= 3
+    }
+
+    /// Parse natural language sentence into 1 or MULTIPLE transactions using DeepSeek V4.1 Flash (or offline split)
+    static func parseNaturalLanguageTransactions(text: String, snapshot: LedgerSnapshot) async -> [ParsedReceiptResult] {
+        let settings = snapshot.settings
+        let apiKey = settings.aiAPIKey.trimmingCharacters(in: .whitespacesAndNewlines)
+
+        if settings.networkEnabled && !apiKey.isEmpty {
+            let sys = buildStructuredExtractionPrompt(snapshot: snapshot, sourceDesc: "用户口述的一句话记账文本（可能包含多笔消费或收入）")
+            let rawReply: String
+            switch settings.aiProvider {
+            case .deepseek, .openaiCompatible:
+                rawReply = await AIAssistantClient.callOpenAICompatible(
+                    baseURL: settings.aiBaseURL.isEmpty ? settings.aiProvider.defaultBaseURL : settings.aiBaseURL,
+                    apiKey: apiKey,
+                    model: settings.aiModelID,
+                    systemPrompt: sys,
+                    userPrompt: "请把下面这句话拆分成逐笔账单 JSON：\n\(text)",
+                    imageDataURL: nil,
+                    jsonMode: true
+                )
+            case .gemini:
+                rawReply = await AIAssistantClient.callGemini(
+                    apiKey: apiKey,
+                    model: settings.aiModelID,
+                    prompt: "\(sys)\n\n请拆分这句话：\n\(text)",
+                    jpegBase64: nil
+                )
+            }
+            let list = decodeJSONReceiptList(rawReply, fallbackText: text, snapshot: snapshot)
+            if !list.isEmpty { return list }
+        }
+
+        // Offline multi-clause fallback (splits by Chinese/English comma, semicolon, newline)
+        let clauses = text.components(separatedBy: CharacterSet(charactersIn: "，,;；。\n"))
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+        var out: [ParsedReceiptResult] = []
+        for clause in clauses {
+            let item = parseOffline(ocrText: clause, snapshot: snapshot)
+            if item.amount > 0 { out.append(item) }
+        }
+        return out
+    }
+
+    private static func buildStructuredExtractionPrompt(snapshot: LedgerSnapshot, sourceDesc: String) -> String {
+        let categoriesDesc = snapshot.categories.map { "\($0.id):\($0.name)(\($0.kind.rawValue))" }.joined(separator: ", ")
+        let accountsDesc = snapshot.accounts.map { $0.name }.joined(separator: ", ")
+        let nowStr = Self.ymdhmString(Date())
+        return """
+        你是精准的中文记账识别引擎。根据\(sourceDesc)，提取其中所有消费或收入条目，严格输出一个 JSON 对象，不要输出 markdown 代码块：
+        {
+          "items": [
+            {
+              "kind": "expense" 或 "income",
+              "amount": 数字（正数实付金额）,
+              "currency": "CNY" | "USD" | "EUR" | "HKD" | "JPY" | "GBP" | "TRY",
+              "title": "简短标题（如 瑞幸咖啡、早饭煎饼）",
+              "merchant": "商户名或 null",
+              "categoryID": "从以下 id 中选最匹配的：\(categoriesDesc)",
+              "accountName": "优先匹配已有账户 [\(accountsDesc)]，否则填识别到的支付方式",
+              "datetime": "YYYY-MM-DD HH:mm（未出现具体时间就用当前时间 \(nowStr)）",
+              "note": "简短备注或空字符串"
+            }
+          ]
+        }
+        """
+    }
+
+    private static func decodeJSONReceiptList(_ raw: String, fallbackText: String, snapshot: LedgerSnapshot) -> [ParsedReceiptResult] {
         var cleaned = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         if let start = cleaned.firstIndex(of: "{"), let end = cleaned.lastIndex(of: "}") {
             cleaned = String(cleaned[start...end])
         }
         guard let data = cleaned.data(using: .utf8),
-              let dict = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
-            return nil
+              let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+            return []
         }
 
-        let amt: Double
-        if let n = dict["amount"] as? Double { amt = abs(n) }
-        else if let s = dict["amount"] as? String, let d = Double(s) { amt = abs(d) }
-        else { return nil }
+        let itemDicts: [[String: Any]]
+        if let arr = root["items"] as? [[String: Any]] {
+            itemDicts = arr
+        } else if root["amount"] != nil {
+            itemDicts = [root]
+        } else {
+            return []
+        }
 
-        guard amt > 0 else { return nil }
+        return itemDicts.compactMap { dict in
+            let amt: Double
+            if let n = dict["amount"] as? Double { amt = abs(n) }
+            else if let n = dict["amount"] as? Int { amt = abs(Double(n)) }
+            else if let s = dict["amount"] as? String, let d = Double(s) { amt = abs(d) }
+            else { return nil }
+            guard amt > 0 else { return nil }
 
-        let kindStr = (dict["kind"] as? String ?? "expense").lowercased()
-        let kind: TransactionKind = kindStr == "income" ? .income : .expense
-        let curStr = (dict["currency"] as? String ?? "CNY").uppercased()
-        let currency = CurrencyCode(rawValue: curStr) ?? snapshot.settings.baseCurrency
-        let title = (dict["title"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? "识图记账"
-        let merchant = dict["merchant"] as? String
-        let rawCat = dict["categoryID"] as? String ?? (kind == .income ? "salary" : "food")
-        let catID = snapshot.categories.contains(where: { $0.id == rawCat }) ? rawCat : (kind == .income ? "salary" : "food")
-        let accHint = (dict["accountName"] as? String ?? "").lowercased()
-        let matchedAccount = matchAccount(hint: accHint, in: snapshot.accounts)
-        let matchedBrand = matchBrandID(text: "\(title) \(merchant ?? "") \(ocrText)")
-        let date = parseYMD(dict["date"] as? String) ?? Calendar.current.startOfDay(for: Date())
-        let note = dict["note"] as? String ?? ""
+            let kindStr = (dict["kind"] as? String ?? "expense").lowercased()
+            let kind: TransactionKind = kindStr == "income" ? .income : .expense
+            let curStr = (dict["currency"] as? String ?? "CNY").uppercased()
+            let currency = CurrencyCode(rawValue: curStr) ?? snapshot.settings.baseCurrency
+            let title = (dict["title"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? "AI 记账"
+            let merchant = dict["merchant"] as? String
+            let rawCat = dict["categoryID"] as? String ?? (kind == .income ? "salary" : "food")
+            let catID = snapshot.categories.contains(where: { $0.id == rawCat }) ? rawCat : (kind == .income ? "salary" : "food")
+            let accHint = (dict["accountName"] as? String ?? "").lowercased()
+            let matchedAccount = matchAccount(hint: accHint, in: snapshot.accounts)
+            let matchedBrand = matchBrandID(text: "\(title) \(merchant ?? "") \(fallbackText)")
+            let dtStr = (dict["datetime"] as? String) ?? (dict["date"] as? String)
+            let date = parseDateTime(dtStr) ?? Date()
+            let note = dict["note"] as? String ?? ""
 
-        return ParsedReceiptResult(
-            kind: kind,
-            amount: amt,
-            currency: currency,
-            title: title.isEmpty ? "识图记账" : title,
-            merchantName: merchant,
-            categoryID: catID,
-            accountID: matchedAccount?.id,
-            brandID: matchedBrand,
-            date: date,
-            note: note,
-            rawOCRText: ocrText,
-            usedAI: true
-        )
+            return ParsedReceiptResult(
+                kind: kind,
+                amount: amt,
+                currency: currency,
+                title: title.isEmpty ? "AI 记账" : title,
+                merchantName: merchant,
+                categoryID: catID,
+                accountID: matchedAccount?.id,
+                brandID: matchedBrand,
+                date: date,
+                note: note,
+                rawOCRText: fallbackText,
+                usedAI: true
+            )
+        }
     }
 
-    private static func parseOffline(ocrText: String, snapshot: LedgerSnapshot) -> ParsedReceiptResult {
+    static func parseOffline(ocrText: String, snapshot: LedgerSnapshot) -> ParsedReceiptResult {
         let lower = ocrText.lowercased()
         let isIncome = lower.contains("收款") || lower.contains("转入") || lower.contains("退款") || lower.contains("工资") || lower.contains("+¥")
         let kind: TransactionKind = isIncome ? .income : .expense
 
-        // Extract most likely monetary amount (prefer numbers next to ¥ / ￥ / - / 实付 / 合计)
         let amount = extractBestAmount(from: ocrText) ?? 0
         let brandID = matchBrandID(text: ocrText)
         let merchant = BrandCatalog.commonMerchants.first(where: { $0.brandID == brandID })?.name
             ?? BrandCatalog.item(for: brandID)?.name
 
-        let categoryID: String
-        if isIncome {
-            categoryID = lower.contains("退款") ? "refund" : "salary"
-        } else if let m = BrandCatalog.commonMerchants.first(where: { $0.brandID == brandID }) {
-            categoryID = m.categoryID
-        } else if lower.contains("咖啡") || lower.contains("奶茶") || lower.contains("茶") {
-            categoryID = "coffee"
-        } else if lower.contains("地铁") || lower.contains("打车") || lower.contains("滴滴") || lower.contains("公交") {
-            categoryID = "traffic"
-        } else if lower.contains("餐") || lower.contains("饭") || lower.contains("外卖") || lower.contains("烧烤") {
-            categoryID = "food"
-        } else if lower.contains("淘宝") || lower.contains("京东") || lower.contains("拼多多") {
-            categoryID = "shop"
-        } else {
-            categoryID = "food"
-        }
-
+        let categoryID = inferCategoryID(text: ocrText, isIncome: isIncome, brandID: brandID)
         let matchedAcc = matchAccount(hint: lower, in: snapshot.accounts)
-        let title = merchant ?? (isIncome ? "识图收入" : (snapshot.categories.first(where: { $0.id == categoryID })?.name ?? "识图消费"))
+        let cleanedTitle = merchant ?? extractShortTitle(from: ocrText, fallback: isIncome ? "收入" : (snapshot.categories.first(where: { $0.id == categoryID })?.name ?? "消费"))
 
         return ParsedReceiptResult(
             kind: kind,
             amount: amount,
             currency: snapshot.settings.baseCurrency,
-            title: title,
+            title: cleanedTitle,
             merchantName: merchant,
             categoryID: categoryID,
             accountID: matchedAcc?.id,
             brandID: brandID,
-            date: Calendar.current.startOfDay(for: Date()),
-            note: "本地识图",
+            date: Date(),
+            note: "本地识别",
             rawOCRText: ocrText,
             usedAI: false
         )
+    }
+
+    static func inferCategoryID(text: String, isIncome: Bool, brandID: String?) -> String {
+        let lower = text.lowercased()
+        if isIncome {
+            if lower.contains("退款") || lower.contains("退货") || lower.contains("报销") { return "refund" }
+            if lower.contains("理财") || lower.contains("收益") || lower.contains("利息") { return "invest" }
+            if lower.contains("奖") || lower.contains("红包") { return "bonus" }
+            return "salary"
+        }
+        if let m = BrandCatalog.commonMerchants.first(where: { $0.brandID == brandID }) { return m.categoryID }
+        if let b = BrandCatalog.item(for: brandID) { return b.defaultCategoryID }
+        if lower.contains("咖啡") || lower.contains("奶茶") || lower.contains("茶") || lower.contains("饮") || lower.contains("瑞幸") || lower.contains("星巴克") { return "coffee" }
+        if lower.contains("地铁") || lower.contains("打车") || lower.contains("滴滴") || lower.contains("公交") || lower.contains("高铁") || lower.contains("停车") || lower.contains("加油") { return "traffic" }
+        if lower.contains("餐") || lower.contains("饭") || lower.contains("外卖") || lower.contains("烧烤") || lower.contains("火锅") || lower.contains("面") || lower.contains("早餐") || lower.contains("煎饼") { return "food" }
+        if lower.contains("淘宝") || lower.contains("京东") || lower.contains("拼多多") || lower.contains("服装") || lower.contains("数码") { return "shop" }
+        if lower.contains("超市") || lower.contains("便利店") || lower.contains("盒马") || lower.contains("山姆") || lower.contains("日用") { return "daily" }
+        if lower.contains("房租") || lower.contains("水电") || lower.contains("物业") || lower.contains("燃气") { return "home" }
+        if lower.contains("电影") || lower.contains("游戏") || lower.contains("k歌") || lower.contains("视频") { return "ent" }
+        if lower.contains("话费") || lower.contains("宽带") || lower.contains("移动") || lower.contains("电信") || lower.contains("联通") { return "comm" }
+        if lower.contains("医院") || lower.contains("药") || lower.contains("体检") { return "med" }
+        if lower.contains("健身") || lower.contains("羽毛球") || lower.contains("游泳") { return "sport" }
+        return "food"
+    }
+
+    private static func extractShortTitle(from clause: String, fallback: String) -> String {
+        let stripped = clause
+            .replacingOccurrences(of: #"\d+(?:\.\d{1,2})?"#, with: "", options: .regularExpression)
+            .replacingOccurrences(of: "微信", with: "")
+            .replacingOccurrences(of: "支付宝", with: "")
+            .replacingOccurrences(of: "块钱", with: "")
+            .replacingOccurrences(of: "块", with: "")
+            .replacingOccurrences(of: "元", with: "")
+            .replacingOccurrences(of: "花了", with: "")
+            .replacingOccurrences(of: "花", with: "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        return stripped.isEmpty ? fallback : String(stripped.prefix(14))
     }
 
     private static func extractBestAmount(from text: String) -> Double? {
         let patterns = [
             #"(?:实付|合计|总计|支付成功|付款金额|交易金额|金额)[^\d]{0,6}(\d+(?:\.\d{1,2})?)"#,
             #"[¥￥$-]\s*(\d+(?:\.\d{1,2})?)"#,
-            #"(\d+\.\d{2})"#,
+            #"(\d+(?:\.\d{1,2})?)"#,
         ]
         for pat in patterns {
             if let regex = try? NSRegularExpression(pattern: pat, options: []) {
@@ -434,7 +570,7 @@ enum ReceiptScannerService {
         return nil
     }
 
-    private static func matchAccount(hint: String, in accounts: [Account]) -> Account? {
+    static func matchAccount(hint: String, in accounts: [Account]) -> Account? {
         if let exact = accounts.first(where: { hint.contains($0.name.lowercased()) }) { return exact }
         if hint.contains("微信") || hint.contains("零钱") {
             if let w = accounts.first(where: { $0.brandID == "wechat" || $0.name.contains("微信") }) { return w }
@@ -445,10 +581,13 @@ enum ReceiptScannerService {
         if hint.contains("招商") {
             if let c = accounts.first(where: { $0.brandID == "cmb" || $0.name.contains("招商") }) { return c }
         }
+        if hint.contains("工商") || hint.contains("工行") {
+            if let c = accounts.first(where: { $0.brandID == "icbc" || $0.name.contains("工行") || $0.name.contains("工商") }) { return c }
+        }
         return accounts.first
     }
 
-    private static func matchBrandID(text: String) -> String? {
+    static func matchBrandID(text: String) -> String? {
         let lower = text.lowercased()
         for m in BrandCatalog.commonMerchants {
             if lower.contains(m.name.lowercased()) || lower.contains(m.brandID) { return m.brandID }
@@ -459,17 +598,22 @@ enum ReceiptScannerService {
         return nil
     }
 
-    private static func ymdString(_ date: Date) -> String {
+    private static func ymdhmString(_ date: Date) -> String {
         let df = DateFormatter()
-        df.dateFormat = "yyyy-MM-dd"
+        df.dateFormat = "yyyy-MM-dd HH:mm"
         return df.string(from: date)
     }
 
-    private static func parseYMD(_ str: String?) -> Date? {
+    private static func parseDateTime(_ str: String?) -> Date? {
         guard let str else { return nil }
+        let formats = ["yyyy-MM-dd HH:mm:ss", "yyyy-MM-dd HH:mm", "yyyy/MM/dd HH:mm:ss", "yyyy/MM/dd HH:mm", "yyyy-MM-dd"]
         let df = DateFormatter()
-        df.dateFormat = "yyyy-MM-dd"
-        return df.date(from: str)
+        df.locale = Locale(identifier: "zh_CN")
+        for f in formats {
+            df.dateFormat = f
+            if let d = df.date(from: str) { return d }
+        }
+        return nil
     }
 }
 

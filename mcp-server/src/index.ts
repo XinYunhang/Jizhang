@@ -130,8 +130,45 @@ const MCP_TOOLS = [
         kind: { type: "string", enum: ["支出", "收入"], default: "支出" },
         categoryID: { type: "string", description: "分类 ID（food/coffee/traffic/shop/daily/sub/salary 等）", default: "food" },
         currency: { type: "string", default: "CNY" },
-        date: { type: "string", description: "日期 YYYY-MM-DD，默认今天" },
+        date: { type: "string", description: "日期或时间（ISO 8601 或 YYYY-MM-DD HH:mm），默认当前时间" },
         note: { type: "string", description: "备注" },
+      },
+    },
+  },
+  {
+    name: "jizhang_add_batch",
+    description: "一次性批量写入多笔账单（例如把用户一句话拆出的多笔消费或账单明细同步到 iPhone）。",
+    inputSchema: {
+      type: "object",
+      required: ["items"],
+      properties: {
+        items: {
+          type: "array",
+          description: "账单条目列表",
+          items: {
+            type: "object",
+            required: ["title", "amount"],
+            properties: {
+              title: { type: "string" },
+              amount: { type: "number" },
+              kind: { type: "string", enum: ["支出", "收入"], default: "支出" },
+              categoryID: { type: "string", default: "food" },
+              currency: { type: "string", default: "CNY" },
+              date: { type: "string" },
+              note: { type: "string" },
+            },
+          },
+        },
+      },
+    },
+  },
+  {
+    name: "jizhang_weekly_insights",
+    description: "获取近 7 天与本月消费洞察：日均支出、分类排行、高频商户、预算安全余量与待扣账单预警。",
+    inputSchema: {
+      type: "object",
+      properties: {
+        days: { type: "number", description: "统计最近天数，默认 7，最大 31" },
       },
     },
   },
@@ -146,6 +183,23 @@ const MCP_TOOLS = [
     inputSchema: { type: "object", properties: {} },
   },
 ];
+
+function normalizeISO(input: unknown): string {
+  if (typeof input === "string" && input.trim().length >= 10) {
+    const raw = input.trim();
+    if (/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}/.test(raw)) {
+      const iso = raw.replace(" ", "T");
+      return iso.length === 16 ? `${iso}:00Z` : `${iso}Z`;
+    }
+    if (/^\d{4}-\d{2}-\d{2}T/.test(raw)) {
+      return raw.endsWith("Z") || /[+-]\d{2}:\d{2}$/.test(raw) ? raw : `${raw}Z`;
+    }
+    if (/^\d{4}-\d{2}-\d{2}$/.test(raw)) {
+      return `${raw}T12:00:00Z`;
+    }
+  }
+  return new Date().toISOString();
+}
 
 async function handleToolCall(name: string, args: Record<string, unknown>, env: Env): Promise<string> {
   const snap = await loadSnapshot(env);
@@ -191,9 +245,7 @@ async function handleToolCall(name: string, args: Record<string, unknown>, env: 
     if (!amount || Number.isNaN(amount)) {
       return JSON.stringify({ error: "amount 必须为大于 0 的数字" });
     }
-    const dateStr = typeof args.date === "string" && /^\d{4}-\d{2}-\d{2}/.test(args.date)
-      ? `${args.date.slice(0, 10)}T00:00:00Z`
-      : `${new Date().toISOString().slice(0, 10)}T00:00:00Z`;
+    const dateStr = normalizeISO(args.date);
 
     const newTx: TransactionRecord = {
       id: crypto.randomUUID().toUpperCase(),
@@ -219,6 +271,107 @@ async function handleToolCall(name: string, args: Record<string, unknown>, env: 
     await env.LEDGER_KV.put(AGENT_PENDING_KEY, JSON.stringify(pending));
 
     return JSON.stringify({ status: "ok", added: newTx }, null, 2);
+  }
+
+  if (name === "jizhang_add_batch") {
+    const rawItems = Array.isArray(args.items) ? (args.items as Record<string, unknown>[]) : [];
+    if (rawItems.length === 0) {
+      return JSON.stringify({ error: "items 不能为空数组" });
+    }
+    const pendingRaw = await env.LEDGER_KV.get(AGENT_PENDING_KEY);
+    const pending: TransactionRecord[] = pendingRaw ? JSON.parse(pendingRaw) : [];
+    const added: TransactionRecord[] = [];
+
+    for (const item of rawItems.slice(0, 50)) {
+      const amount = Math.abs(Number(item.amount || 0));
+      if (!amount || Number.isNaN(amount)) continue;
+      const title = String(item.title || "Agent 记账");
+      const tx: TransactionRecord = {
+        id: crypto.randomUUID().toUpperCase(),
+        kind: item.kind === "收入" ? "收入" : "支出",
+        amount,
+        currency: String(item.currency || "CNY"),
+        date: normalizeISO(item.date),
+        categoryID: String(item.categoryID || "food"),
+        accountID: snap.accounts[0]?.id ?? null,
+        title,
+        merchantName: title,
+        note: String(item.note || "由 Personal Agent 批量添加"),
+        isAutoCharged: false,
+      };
+      snap.transactions.unshift(tx);
+      pending.push(tx);
+      added.push(tx);
+    }
+
+    snap.exportedAt = new Date().toISOString();
+    await env.LEDGER_KV.put(SNAPSHOT_KEY, JSON.stringify(snap));
+    await env.LEDGER_KV.put(AGENT_PENDING_KEY, JSON.stringify(pending));
+
+    return JSON.stringify({ status: "ok", addedCount: added.length, added }, null, 2);
+  }
+
+  if (name === "jizhang_weekly_insights") {
+    const days = typeof args.days === "number" ? Math.min(Math.max(Math.round(args.days), 1), 31) : 7;
+    const now = Date.now();
+    const cutoff = now - days * 86_400_000;
+    const catNameMap = new Map(snap.categories.map((c) => [c.id, c.name]));
+
+    const recentTxs = snap.transactions.filter((t) => {
+      const ts = Date.parse(t.date || "");
+      return !Number.isNaN(ts) && ts >= cutoff;
+    });
+    const expenses = recentTxs.filter((t) => t.kind === "支出");
+    const incomes = recentTxs.filter((t) => t.kind === "收入");
+    const totalSpent = expenses.reduce((s, t) => s + t.amount * (snap.exchangeRates[t.currency] ?? 1), 0);
+    const totalIncome = incomes.reduce((s, t) => s + t.amount * (snap.exchangeRates[t.currency] ?? 1), 0);
+
+    const byCat = new Map<string, { name: string; amount: number; count: number }>();
+    const byMerchant = new Map<string, { name: string; amount: number; count: number }>();
+    for (const tx of expenses) {
+      const base = tx.amount * (snap.exchangeRates[tx.currency] ?? 1);
+      const cname = catNameMap.get(tx.categoryID) || tx.categoryID;
+      const cEntry = byCat.get(tx.categoryID) || { name: cname, amount: 0, count: 0 };
+      cEntry.amount += base;
+      cEntry.count += 1;
+      byCat.set(tx.categoryID, cEntry);
+
+      const mname = (tx.merchantName || tx.title || "未分类").trim();
+      const mEntry = byMerchant.get(mname) || { name: mname, amount: 0, count: 0 };
+      mEntry.amount += base;
+      mEntry.count += 1;
+      byMerchant.set(mname, mEntry);
+    }
+
+    const topCategories = Array.from(byCat.values())
+      .sort((a, b) => b.amount - a.amount)
+      .slice(0, 5)
+      .map((x) => ({ ...x, amount: Number(x.amount.toFixed(2)) }));
+
+    const topMerchants = Array.from(byMerchant.values())
+      .sort((a, b) => b.amount - a.amount)
+      .slice(0, 5)
+      .map((x) => ({ ...x, amount: Number(x.amount.toFixed(2)) }));
+
+    const monthlyBudget = Number(snap.settings?.monthlyBudget ?? 5000);
+    const curMonthPrefix = new Date().toISOString().slice(0, 7);
+    const monthSpent = snap.transactions
+      .filter((t) => t.kind === "支出" && (t.date || "").startsWith(curMonthPrefix))
+      .reduce((s, t) => s + t.amount * (snap.exchangeRates[t.currency] ?? 1), 0);
+
+    return JSON.stringify({
+      windowDays: days,
+      transactionCount: recentTxs.length,
+      windowExpenseCNY: Number(totalSpent.toFixed(2)),
+      windowIncomeCNY: Number(totalIncome.toFixed(2)),
+      dailyAvgExpenseCNY: Number((totalSpent / days).toFixed(2)),
+      monthSpentCNY: Number(monthSpent.toFixed(2)),
+      monthlyBudgetCNY: monthlyBudget,
+      budgetRemainingCNY: Number(Math.max(monthlyBudget - monthSpent, 0).toFixed(2)),
+      topCategories,
+      topMerchants,
+      activeRecurringCount: snap.recurringBills.filter((b) => b.status === "在扣").length,
+    }, null, 2);
   }
 
   if (name === "jizhang_list_accounts") {
@@ -283,7 +436,7 @@ export default {
           result: {
             protocolVersion: "2025-03-26",
             capabilities: { tools: {} },
-            serverInfo: { name: "jizhang-mcp", version: "1.1.0" },
+            serverInfo: { name: "jizhang-mcp", version: "1.2.0" },
           },
         });
       }

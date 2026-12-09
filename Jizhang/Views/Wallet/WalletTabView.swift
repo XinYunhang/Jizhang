@@ -5,7 +5,6 @@ struct WalletTabView: View {
     @Environment(LedgerStore.self) private var store
     @Environment(\.colorScheme) private var colorScheme
 
-    var onOpenSettings: () -> Void
     var onOpenAddForAccount: (UUID, TransactionKind) -> Void
 
     @State private var displayCurrency: CurrencyCode = .cny
@@ -13,6 +12,7 @@ struct WalletTabView: View {
     @State private var showAccountEditor: Bool = false
     @State private var editingAccount: Account? = nil
     @State private var adjustingAccount: Account? = nil
+    @State private var editingTransaction: TransactionRecord? = nil
 
     private var expandedAccount: Account? {
         guard let id = expandedAccountID else { return nil }
@@ -34,30 +34,17 @@ struct WalletTabView: View {
                     Spacer()
 
                     GlassEffectContainer(spacing: 10) {
-                        HStack(spacing: 10) {
-                            Button {
-                                store.hapticImpact(.light)
-                                onOpenSettings()
-                            } label: {
-                                Image(systemName: "gearshape")
-                                    .font(.system(size: 17, weight: .semibold))
-                                    .foregroundStyle(AppTheme.primaryInk(colorScheme))
-                                    .frame(width: 42, height: 42)
-                            }
-                            .glassEffect(.regular.interactive(), in: Circle())
-
-                            Button {
-                                store.hapticImpact(.light)
-                                editingAccount = nil
-                                showAccountEditor = true
-                            } label: {
-                                Image(systemName: "plus")
-                                    .font(.system(size: 17, weight: .bold))
-                                    .foregroundStyle(AppTheme.primaryInk(colorScheme))
-                                    .frame(width: 42, height: 42)
-                            }
-                            .glassEffect(.regular.interactive(), in: Circle())
+                        Button {
+                            store.hapticImpact(.light)
+                            editingAccount = nil
+                            showAccountEditor = true
+                        } label: {
+                            Image(systemName: "plus")
+                                .font(.system(size: 17, weight: .bold))
+                                .foregroundStyle(AppTheme.primaryInk(colorScheme))
+                                .frame(width: 42, height: 42)
                         }
+                        .glassEffect(.regular.interactive(), in: Circle())
                     }
                 }
                 .padding(.top, 2)
@@ -155,6 +142,9 @@ struct WalletTabView: View {
         .sheet(item: $adjustingAccount) { acc in
             AdjustBalanceSheet(account: acc)
         }
+        .sheet(item: $editingTransaction) { tx in
+            TransactionEditorSheet(transaction: tx)
+        }
     }
 
     // MARK: - Silky Single-Tree Continuous Apple Wallet Card Stage (Notion #11: NO peel film, silky spring glide!)
@@ -214,7 +204,8 @@ struct WalletTabView: View {
                 WalletCardSurface(
                     account: acc,
                     shortfall: store.forecast(for: acc),
-                    isCompactTucked: isAnyExpanded && !isSelected
+                    isCompactTucked: isAnyExpanded && !isSelected,
+                    isExpandedFocus: isSelected
                 )
                 .frame(height: targetHeight)
                 .scaleEffect(targetScale, anchor: .top)
@@ -272,7 +263,7 @@ struct WalletTabView: View {
                     Text(store.formatAmount(mOut, currency: acc.currency))
                         .font(.system(size: 15, weight: .bold, design: .rounded))
                         .monospacedDigit()
-                        .foregroundStyle(Color(hex: "#D93829"))
+                        .foregroundStyle(AppTheme.expenseCoral)
                 }
                 Spacer()
                 VStack(alignment: .leading, spacing: 4) {
@@ -311,7 +302,12 @@ struct WalletTabView: View {
                 } else {
                     VStack(spacing: 12) {
                         ForEach(accTxs.prefix(10)) { tx in
-                            TornTicketTransactionRow(transaction: tx)
+                            Button {
+                                editingTransaction = tx
+                            } label: {
+                                TornTicketTransactionRow(transaction: tx)
+                            }
+                            .buttonStyle(.plain)
                         }
                     }
                 }
@@ -409,6 +405,7 @@ struct WalletCardSurface: View {
     let account: Account
     let shortfall: AccountShortfallInfo
     let isCompactTucked: Bool
+    var isExpandedFocus: Bool = false
 
     var body: some View {
         let fg: Color = account.isLightCardText ? .white : Color(hex: "#18181B")
@@ -433,8 +430,8 @@ struct WalletCardSurface: View {
             )
 
             VStack(alignment: .leading, spacing: 0) {
-                // Header Strip
-                HStack(spacing: 12) {
+                // Header Strip: Collapsed/Stacked cards show balance immediately on the right!
+                HStack(spacing: 11) {
                     BrandIconView(
                         brandID: account.brandID,
                         fallbackSymbol: "creditcard.fill",
@@ -443,13 +440,36 @@ struct WalletCardSurface: View {
                         cornerRadius: isCompactTucked ? 14 : 17,
                         showBorder: true
                     )
-                    Text(account.name)
-                        .font(.system(size: isCompactTucked ? 15 : 18, weight: .bold))
-                        .foregroundStyle(fg)
-                    Spacer()
-                    Text(account.subtitleDisplay)
-                        .font(.system(size: 13, weight: .medium))
-                        .foregroundStyle(subFg)
+
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text(account.name)
+                            .font(.system(size: isCompactTucked ? 14.5 : 16.5, weight: .bold))
+                            .foregroundStyle(fg)
+                            .lineLimit(1)
+                        if !isExpandedFocus {
+                            Text(account.subtitleDisplay)
+                                .font(.system(size: 11, weight: .medium))
+                                .foregroundStyle(subFg)
+                                .lineLimit(1)
+                        }
+                    }
+
+                    Spacer(minLength: 6)
+
+                    if isExpandedFocus {
+                        Text(account.subtitleDisplay)
+                            .font(.system(size: 13, weight: .medium))
+                            .foregroundStyle(subFg)
+                    } else {
+                        SplitAmountText(
+                            amount: account.balance,
+                            currency: account.currency,
+                            integerSize: isCompactTucked ? 15.5 : 18.5,
+                            fractionSize: isCompactTucked ? 11 : 12.5,
+                            symbolSize: isCompactTucked ? 12 : 13.5,
+                            color: fg
+                        )
+                    }
                 }
 
                 if !isCompactTucked {

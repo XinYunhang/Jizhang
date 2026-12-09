@@ -2,6 +2,7 @@ import Foundation
 import SwiftUI
 import Observation
 import UIKit
+import WidgetKit
 
 // MARK: - Stacked Icon Token for Ticket & Calendar Cells
 
@@ -109,13 +110,14 @@ final class LedgerStore {
     var assistantMessages: [AssistantMessage] = [
         AssistantMessage(
             isUser: false,
-            text: "你好，我是 DeepSeek 记账助手。可以直接问我账本数据，或者点左下角图片按钮「识图一键记账」，也支持通过 iOS 快捷指令随时截屏记账。"
+            text: "你好，我是 DeepSeek V4.1 Flash 记账助手。可以直接问我账本、一句话连记多笔（如「早饭煎饼 12 微信，瑞幸 12.9 支付宝」），或点左下角按钮原生看图一键记账。"
         )
     ]
     var isRefreshingRates: Bool = false
     var isAssistantLoading: Bool = false
     var isSyncingMCP: Bool = false
     var pendingShortcutScanRequested: Bool = false
+    var pendingQuickAddRequested: Bool = false
 
     private let calendar = Calendar.current
 
@@ -185,8 +187,13 @@ final class LedgerStore {
         self.quickLogs = snapshot.quickLogs
         self.exchangeRates = snapshot.exchangeRates.isEmpty ? SampleDataSeeder.defaultExchangeRates() : snapshot.exchangeRates
         self.ratesUpdatedAt = snapshot.ratesUpdatedAt
-        self.settings = snapshot.settings
+        var loadedSettings = snapshot.settings
+        if loadedSettings.aiProvider == .deepseek && loadedSettings.aiModelID == "deepseek-chat" {
+            loadedSettings.aiModelID = "deepseek-flash"
+        }
+        self.settings = loadedSettings
         if persist { save() }
+        else { syncWidgetSnapshot() }
     }
 
     func makeSnapshot() -> LedgerSnapshot {
@@ -207,9 +214,48 @@ final class LedgerStore {
     func save() {
         let snap = makeSnapshot()
         Self.saveSnapshotToDisk(snap)
+        syncWidgetSnapshot()
         if settings.mcpAutoSync && settings.networkEnabled && !settings.mcpServerURL.isEmpty {
             Task { await syncWithMCPServer(silent: true) }
         }
+    }
+
+    func syncWidgetSnapshot() {
+        let now = Date()
+        let mNum = calendar.component(.month, from: now)
+        let mExp = monthlyExpense(for: now)
+        let mInc = monthlyIncome(for: now)
+        let remBills = remainingRecurringTotal(inMonthOf: now)
+        let range = calendar.range(of: .day, in: .month, for: now)
+        let totalDays = range?.count ?? 30
+        let daysLeft = max(totalDays - calendar.component(.day, from: now) + 1, 1)
+        let safeRemaining = max(settings.monthlyBudget - mExp - remBills.amount, 0)
+        let todayExp = transactions
+            .filter { $0.kind == .expense && calendar.isDateInToday($0.date) }
+            .reduce(0) { $0 + toBase($1.amount, currency: $1.currency) }
+
+        let nextBill = activeRecurringBills.first
+        let nextDays = nextBill.map {
+            max(0, calendar.dateComponents([.day], from: calendar.startOfDay(for: now), to: calendar.startOfDay(for: $0.nextDueDate)).day ?? 0)
+        }
+
+        let widgetSnap = WidgetSharedSnapshot(
+            updatedAt: now,
+            currencySymbol: settings.baseCurrency.symbol,
+            monthNumber: mNum,
+            monthlyExpense: mExp,
+            monthlyIncome: mInc,
+            monthlyNetIncome: mInc - mExp,
+            monthlyBudget: settings.monthlyBudget,
+            safeDailyAllowance: safeRemaining / Double(daysLeft),
+            todayExpense: todayExp,
+            nextBillName: nextBill?.name,
+            nextBillAmount: nextBill.map { toBase($0.amount, currency: $0.currency) },
+            nextBillDaysLeft: nextDays,
+            hideAmounts: settings.hideAllAmounts
+        )
+        WidgetSharedSnapshot.save(widgetSnap)
+        WidgetCenter.shared.reloadAllTimelines()
     }
 
     func exportJSONData() -> Data? {
@@ -385,6 +431,61 @@ final class LedgerStore {
                 }
             }
         }
+        hapticSuccess()
+        save()
+    }
+
+    func updateTransaction(_ updated: TransactionRecord) {
+        guard let idx = transactions.firstIndex(where: { $0.id == updated.id }) else { return }
+        let old = transactions[idx]
+
+        // 1. Reverse old balance effect
+        if let oldAccID = old.accountID, let aIdx = accounts.firstIndex(where: { $0.id == oldAccID }) {
+            let oldDelta = convert(old.amount, from: old.currency, to: accounts[aIdx].currency)
+            switch old.kind {
+            case .expense: accounts[aIdx].balance += oldDelta
+            case .income: accounts[aIdx].balance -= oldDelta
+            case .transfer:
+                accounts[aIdx].balance += oldDelta
+                if let oldToID = old.toAccountID, let toIdx = accounts.firstIndex(where: { $0.id == oldToID }) {
+                    accounts[toIdx].balance -= convert(old.amount, from: old.currency, to: accounts[toIdx].currency)
+                }
+            }
+        }
+
+        // 2. Replace & re-apply new balance effect
+        transactions[idx] = updated
+        transactions.sort { $0.date > $1.date }
+
+        if let newAccID = updated.accountID, let aIdx = accounts.firstIndex(where: { $0.id == newAccID }) {
+            let newDelta = convert(updated.amount, from: updated.currency, to: accounts[aIdx].currency)
+            switch updated.kind {
+            case .expense: accounts[aIdx].balance -= newDelta
+            case .income: accounts[aIdx].balance += newDelta
+            case .transfer:
+                accounts[aIdx].balance -= newDelta
+                if let newToID = updated.toAccountID, let toIdx = accounts.firstIndex(where: { $0.id == newToID }) {
+                    accounts[toIdx].balance += convert(updated.amount, from: updated.currency, to: accounts[toIdx].currency)
+                }
+            }
+        }
+
+        hapticSuccess()
+        save()
+        showToast("已更新账单「\(updated.title)」")
+    }
+
+    func importTransactionsBatch(_ items: [TransactionRecord], adjustBalances: Bool = false) {
+        guard !items.isEmpty else { return }
+        for tx in items {
+            transactions.insert(tx, at: 0)
+            if adjustBalances, let accID = tx.accountID, let idx = accounts.firstIndex(where: { $0.id == accID }) {
+                let delta = convert(tx.amount, from: tx.currency, to: accounts[idx].currency)
+                if tx.kind == .expense { accounts[idx].balance -= delta }
+                else if tx.kind == .income { accounts[idx].balance += delta }
+            }
+        }
+        transactions.sort { $0.date > $1.date }
         hapticSuccess()
         save()
     }
@@ -626,12 +727,13 @@ final class LedgerStore {
                 return StackedIconBadge(brandID: tx.brandID, sfSymbol: c.sfSymbol, hex: tx.brandID != nil ? BrandCatalog.accentHex(for: tx.brandID) : c.colorHex)
             }
             let title = dayList.count > 1 ? "\(earliest.title) 等 \(dayList.count) 笔" : earliest.title
+            let subtitle = dayList.count == 1 ? "\(formattedShortDateWeekday(day)) · \(formattedTimeOnly(earliest.date))" : formattedShortDateWeekday(day)
             result.append(TicketDeckItem(
                 id: "past_\(Int(day.timeIntervalSince1970))",
                 date: day,
                 dayOffsetFromToday: offset,
                 title: title,
-                subtitle: formattedShortDateWeekday(day),
+                subtitle: subtitle,
                 baseAmount: sum,
                 originalAmount: nil,
                 originalCurrency: nil,
@@ -693,12 +795,13 @@ final class LedgerStore {
                 return StackedIconBadge(brandID: tx.brandID, sfSymbol: c.sfSymbol, hex: tx.brandID != nil ? BrandCatalog.accentHex(for: tx.brandID) : c.colorHex)
             }
             let title = todayExpensesAsc.count > 1 ? "\(earliest.title) 等 \(todayExpensesAsc.count) 笔" : earliest.title
+            let subtitle = todayExpensesAsc.count == 1 ? "今天 · \(formattedTimeOnly(earliest.date))" : formattedShortDateWeekday(today)
             result.append(TicketDeckItem(
                 id: "today_tx",
                 date: today,
                 dayOffsetFromToday: 0,
                 title: title,
-                subtitle: formattedShortDateWeekday(today),
+                subtitle: subtitle,
                 baseAmount: sum,
                 originalAmount: nil,
                 originalCurrency: nil,
@@ -777,6 +880,17 @@ final class LedgerStore {
         let m = calendar.component(.month, from: date)
         let d = calendar.component(.day, from: date)
         return "\(m)月\(d)日"
+    }
+
+    func formattedTimeOnly(_ date: Date) -> String {
+        let df = DateFormatter()
+        df.locale = Locale(identifier: "zh_CN")
+        df.dateFormat = "HH:mm"
+        return df.string(from: date)
+    }
+
+    func formattedDateTime(_ date: Date) -> String {
+        "\(formattedMonthDay(date)) \(formattedTimeOnly(date))"
     }
 
     func weekdayChinese(_ date: Date) -> String {
@@ -956,6 +1070,21 @@ final class LedgerStore {
         assistantMessages.append(AssistantMessage(isUser: true, text: trimmed))
         hapticImpact(.light)
 
+        // Detect natural-language single/multi-transaction bookkeeping input first!
+        if ReceiptScannerService.looksLikeBookkeepingInput(trimmed) {
+            isAssistantLoading = true
+            let parsedList = await ReceiptScannerService.parseNaturalLanguageTransactions(text: trimmed, snapshot: makeSnapshot())
+            isAssistantLoading = false
+            if !parsedList.isEmpty {
+                let usedAI = parsedList.first?.usedAI == true
+                let header = parsedList.count > 1
+                    ? (usedAI ? "DeepSeek V4.1 Flash 已为你拆出 \(parsedList.count) 笔账单：" : "本地识别出 \(parsedList.count) 笔账单：")
+                    : (usedAI ? "DeepSeek V4.1 Flash 已识别这笔账单：" : "本地识别出这笔账单：")
+                assistantMessages.append(AssistantMessage(isUser: false, text: header, parsedReceipts: parsedList))
+                return
+            }
+        }
+
         if settings.useAIAssistant && settings.networkEnabled && !settings.aiAPIKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             isAssistantLoading = true
             let summary = LocalAssistantEngine.ledgerSummaryContext(store: self)
@@ -972,23 +1101,28 @@ final class LedgerStore {
     func scanReceiptInAssistant(image: UIImage, autoSave: Bool = false) async {
         assistantMessages.append(AssistantMessage(isUser: true, text: "已上传账单截图，请帮我识别并记账"))
         isAssistantLoading = true
-        let parsed = await ReceiptScannerService.parseReceipt(image: image, snapshot: makeSnapshot())
+        let parsedList = await ReceiptScannerService.parseReceipts(image: image, snapshot: makeSnapshot())
         isAssistantLoading = false
 
-        guard parsed.amount > 0 else {
+        guard !parsedList.isEmpty else {
             assistantMessages.append(AssistantMessage(isUser: false, text: "未能从图片中识别到有效金额，可以换一张更清晰的账单截图，或直接手动记一笔。"))
             return
         }
 
+        let usedAI = parsedList.first?.usedAI == true
         var msg = AssistantMessage(
             isUser: false,
-            text: parsed.usedAI ? "已通过 DeepSeek 识别账单信息：" : "已通过本地视觉识图提取账单（配置 DeepSeek API Key 后识别更精准）：",
-            parsedReceipt: parsed,
-            receiptSaved: false
+            text: usedAI
+                ? "DeepSeek V4.1 Flash 原生看图识别出 \(parsedList.count) 笔账单："
+                : "已通过本地视觉识图提取 \(parsedList.count) 笔账单（配置 DeepSeek API Key 可开启 V4.1 Flash 原生看图）：",
+            parsedReceipts: parsedList,
+            savedReceiptIDs: []
         )
         if autoSave {
-            commitParsedReceipt(parsed)
-            msg.receiptSaved = true
+            for r in parsedList {
+                commitParsedReceipt(r)
+                msg.savedReceiptIDs.insert(r.id)
+            }
         }
         assistantMessages.append(msg)
     }
@@ -998,7 +1132,7 @@ final class LedgerStore {
             kind: parsed.kind,
             amount: parsed.amount,
             currency: parsed.currency,
-            date: calendar.startOfDay(for: parsed.date),
+            date: parsed.date,
             categoryID: parsed.categoryID,
             accountID: parsed.accountID,
             title: parsed.title,
@@ -1008,19 +1142,47 @@ final class LedgerStore {
         )
         addTransaction(tx)
         if let mid = messageID, let idx = assistantMessages.firstIndex(where: { $0.id == mid }) {
-            assistantMessages[idx].receiptSaved = true
+            assistantMessages[idx].savedReceiptIDs.insert(parsed.id)
         }
         showToast("已一键入账：\(tx.title) \(formatAmount(tx.amount, currency: tx.currency, forceVisible: true))")
+    }
+
+    func commitAllParsedReceipts(in messageID: UUID) {
+        guard let idx = assistantMessages.firstIndex(where: { $0.id == messageID }) else { return }
+        let unsaved = assistantMessages[idx].parsedReceipts.filter { !assistantMessages[idx].savedReceiptIDs.contains($0.id) }
+        guard !unsaved.isEmpty else { return }
+        for r in unsaved {
+            let tx = TransactionRecord(
+                kind: r.kind,
+                amount: r.amount,
+                currency: r.currency,
+                date: r.date,
+                categoryID: r.categoryID,
+                accountID: r.accountID,
+                title: r.title,
+                merchantName: r.merchantName,
+                brandID: r.brandID,
+                note: r.note
+            )
+            addTransaction(tx)
+            assistantMessages[idx].savedReceiptIDs.insert(r.id)
+        }
+        showToast("已一次性入账 \(unsaved.count) 笔账单")
     }
 
     @MainActor
     func handleDeepLink(_ url: URL) async {
         guard url.scheme?.lowercased() == "jizhang" else { return }
-        if url.host?.lowercased() == "scan" {
+        let host = url.host?.lowercased()
+        if host == "add" {
+            pendingQuickAddRequested = true
+            return
+        }
+        if host == "scan" {
             if let clipImg = UIPasteboard.general.image {
-                let parsed = await ReceiptScannerService.parseReceipt(image: clipImg, snapshot: makeSnapshot())
-                if parsed.amount > 0 {
-                    commitParsedReceipt(parsed)
+                let list = await ReceiptScannerService.parseReceipts(image: clipImg, snapshot: makeSnapshot())
+                if !list.isEmpty {
+                    for r in list { commitParsedReceipt(r) }
                 } else {
                     pendingShortcutScanRequested = true
                     showToast("剪贴板图片未识别到金额，请重试", isWarning: true)

@@ -44,8 +44,8 @@ struct SettingsHomeView: View {
                         }
                         Divider().padding(.leading, 56)
                         NavigationLink { AIAssistantSettingsView() } label: {
-                            let status = store.settings.aiAPIKey.isEmpty ? "默认 DeepSeek" : store.settings.aiModelID
-                            settingsRow(icon: "sparkles", title: "AI 助手与识图", subtitle: "DeepSeek API、快捷指令识图记账", trailing: status)
+                            let status = store.settings.aiAPIKey.isEmpty ? "V4.1 Flash" : store.settings.aiModelID
+                            settingsRow(icon: "sparkles", title: "AI 助手与识图", subtitle: "DeepSeek V4.1 Flash 原生看图、多笔拆分", trailing: status)
                         }
                         Divider().padding(.leading, 56)
                         NavigationLink { MCPSyncSettingsView() } label: {
@@ -60,11 +60,11 @@ struct SettingsHomeView: View {
 
                     settingsCardGroup {
                         NavigationLink { DataManagementSettingsView() } label: {
-                            settingsRow(icon: "cylinder.split.1x2", title: "数据", subtitle: "JSON 导出、导入与清空", trailing: "")
+                            settingsRow(icon: "cylinder.split.1x2", title: "数据", subtitle: "微信/支付宝 CSV 导入、JSON 备份与清空", trailing: "")
                         }
                         Divider().padding(.leading, 56)
                         NavigationLink { AppearanceSettingsView() } label: {
-                            settingsRow(icon: "sun.max.trianglebadge.exclamationmark", title: "外观", subtitle: "深色模式、藏起金额、概览保护膜", trailing: store.settings.appearanceMode.rawValue)
+                            settingsRow(icon: "sun.max.trianglebadge.exclamationmark", title: "外观", subtitle: "深色模式、藏起全部金额", trailing: store.settings.appearanceMode.rawValue)
                         }
                         Divider().padding(.leading, 56)
                         HStack(spacing: 14) {
@@ -89,7 +89,7 @@ struct SettingsHomeView: View {
 
                     settingsCardGroup {
                         NavigationLink { AboutAppView() } label: {
-                            settingsRow(icon: "info.circle", title: "关于", subtitle: "版本、液态玻璃框架与图标说明", trailing: "1.1.0")
+                            settingsRow(icon: "info.circle", title: "关于", subtitle: "版本、液态玻璃框架与图标说明", trailing: "1.2.0")
                         }
                     }
                 }
@@ -426,8 +426,8 @@ struct AIAssistantSettingsView: View {
                     set: { store.settings.useAIAssistant = $0; store.save() }
                 )) {
                     VStack(alignment: .leading, spacing: 3) {
-                        Text("启用 AI 问答与识图解析")
-                        Text("结合 Apple 本地 Vision OCR + DeepSeek 精准提取金额、商户、分类与账户").font(.caption).foregroundStyle(.secondary)
+                        Text("启用 AI 问答与原生看图解析")
+                        Text("DeepSeek V4.1 Flash (deepseek-flash) 支持直接看图识账与一句话拆多笔，断网时自动降级到 Apple 本地 Vision").font(.caption).foregroundStyle(.secondary)
                     }
                 }
             }
@@ -643,6 +643,7 @@ struct ExchangeRateSettingsView: View {
 
 struct DataManagementSettingsView: View {
     @Environment(LedgerStore.self) private var store
+    @State private var showCSVImport: Bool = false
     @State private var showExporter: Bool = false
     @State private var showImporter: Bool = false
     @State private var showClearAlert: Bool = false
@@ -650,7 +651,25 @@ struct DataManagementSettingsView: View {
 
     var body: some View {
         List {
-            Section {
+            Section("第三方账单导入") {
+                Button {
+                    showCSVImport = true
+                } label: {
+                    HStack(spacing: 12) {
+                        Image(systemName: "doc.text.magnifyingglass")
+                            .font(.system(size: 18, weight: .semibold))
+                            .foregroundStyle(AppTheme.incomeGreen)
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text("导入微信 / 支付宝账单 (CSV)").foregroundStyle(.primary)
+                            Text("自动识别编码、去重、匹配官方品牌图标与分类，导入前可预览").font(.caption).foregroundStyle(.secondary)
+                        }
+                        Spacer()
+                        Image(systemName: "chevron.right").font(.caption).foregroundStyle(.tertiary)
+                    }
+                }
+            }
+
+            Section("账本备份") {
                 Button {
                     if let data = store.exportJSONData() {
                         exportDoc = LedgerJSONDocument(data: data)
@@ -695,6 +714,9 @@ struct DataManagementSettingsView: View {
                 defer { if accessed { url.stopAccessingSecurityScopedResource() } }
                 if let data = try? Data(contentsOf: url) { _ = store.importJSONData(data) }
             }
+        }
+        .sheet(isPresented: $showCSVImport) {
+            CSVImportSheet()
         }
         .alert("清空全部数据？", isPresented: $showClearAlert) {
             Button("取消", role: .cancel) {}
@@ -770,27 +792,6 @@ struct AppearanceSettingsView: View {
                     Toggle("", isOn: Binding(
                         get: { store.settings.hideAllAmounts },
                         set: { store.settings.hideAllAmounts = $0; store.save() }
-                    ))
-                    .labelsHidden()
-                }
-
-                Divider()
-
-                HStack(alignment: .top, spacing: 12) {
-                    Image(systemName: "rectangle.on.rectangle.angled").font(.system(size: 18)).padding(.top, 2)
-                    VStack(alignment: .leading, spacing: 4) {
-                        Text("概览卡片保护膜").font(.system(size: 16, weight: .bold))
-                        Text("概览页的账户预览卡默认贴 PET 磨砂保护膜遮挡余额，从右侧拉耳横撕或斜撕即可查看；中途松手弹性回贴")
-                            .font(.system(size: 12.5)).foregroundStyle(.secondary)
-                    }
-                    Spacer()
-                    Toggle("", isOn: Binding(
-                        get: { store.settings.cardFilmEnabled },
-                        set: {
-                            store.settings.cardFilmEnabled = $0
-                            if $0 { store.revealedFilmAccountIDs.removeAll() }
-                            store.save()
-                        }
                     ))
                     .labelsHidden()
                 }
@@ -872,17 +873,18 @@ struct AboutAppView: View {
                         .padding(18)
                         .background(RoundedRectangle(cornerRadius: 22).fill(Color(hex: "#C76342").opacity(0.14)))
                     Text("记账").font(.system(size: 24, weight: .black, design: .rounded))
-                    Text("版本 1.1.0 · iOS 26 Liquid Glass 原生版").font(.subheadline).foregroundStyle(.secondary)
+                    Text("版本 1.2.0 · iOS 26 Liquid Glass 原生版").font(.subheadline).foregroundStyle(.secondary)
                 }
                 .frame(maxWidth: .infinity)
                 .padding(.vertical, 16)
             }
 
-            Section("v1.1 升级亮点") {
-                Label("扑克牌扇形展开 + 机械齿轮棘轮震动标尺", systemImage: "dial.medium")
-                Label("Metal Voronoi 水波焦散玻璃月历 + 滑动玻璃方框", systemImage: "drop.halffull")
-                Label("DeepSeek AI 识图一键记账 + iOS 快捷指令直连", systemImage: "camera.viewfinder")
-                Label("免费 Cloudflare Workers MCP 接口同步个人 Agent", systemImage: "network")
+            Section("v1.2 实用性与可读性升级") {
+                Label("DeepSeek V4.1 Flash 原生多模态看图 + 一句话连记多笔", systemImage: "sparkles")
+                Label("微信 / 支付宝 CSV 账单预览去重一键导入", systemImage: "doc.text.magnifyingglass")
+                Label("iOS 26 液态玻璃桌面小组件（快速记账 + 预算余量）", systemImage: "rectangle.3.group")
+                Label("全站点击流水直接编辑 + 中文日期与时分轮盘", systemImage: "clock.badge.checkmark")
+                Label("日历分层热力数字 + 精致微撕等高票根 + 钱包直显余额", systemImage: "calendar")
             }
         }
         .navigationTitle("关于")

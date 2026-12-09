@@ -7,11 +7,13 @@ struct OverviewTabView: View {
     @Binding var selectedTab: RootTab
     var onOpenAdd: () -> Void
     var onOpenAssistant: () -> Void
+    var onOpenSettings: () -> Void
 
     // Continuous floating-point progress (0 ... items.count - 1) shared by Poker Deck & Gear Ruler!
     @State private var deckProgress: CGFloat = 0
     @State private var didCenterOnToday: Bool = false
     @State private var selectedBillForDetail: RecurringBill? = nil
+    @State private var editingTransaction: TransactionRecord? = nil
     @State private var showRecurringList: Bool = false
 
     private var deckItems: [TicketDeckItem] {
@@ -47,6 +49,9 @@ struct OverviewTabView: View {
         }
         .sheet(item: $selectedBillForDetail) { bill in
             BillDetailView(billID: bill.id)
+        }
+        .sheet(item: $editingTransaction) { tx in
+            TransactionEditorSheet(transaction: tx)
         }
         .sheet(isPresented: $showRecurringList) {
             NavigationStack {
@@ -108,16 +113,16 @@ struct OverviewTabView: View {
 
                 Spacer()
 
-                GlassEffectContainer(spacing: 10) {
-                    HStack(spacing: 10) {
+                GlassEffectContainer(spacing: 8) {
+                    HStack(spacing: 8) {
                         Button {
                             store.hapticImpact(.light)
                             onOpenAssistant()
                         } label: {
                             Image(systemName: "sparkles")
-                                .font(.system(size: 18, weight: .semibold))
+                                .font(.system(size: 16, weight: .semibold))
                                 .foregroundStyle(.white)
-                                .frame(width: 44, height: 44)
+                                .frame(width: 40, height: 40)
                         }
                         .glassEffect(.regular.interactive(), in: Circle())
 
@@ -126,9 +131,20 @@ struct OverviewTabView: View {
                             onOpenAdd()
                         } label: {
                             Image(systemName: "plus")
-                                .font(.system(size: 19, weight: .bold))
+                                .font(.system(size: 17, weight: .bold))
                                 .foregroundStyle(.white)
-                                .frame(width: 44, height: 44)
+                                .frame(width: 40, height: 40)
+                        }
+                        .glassEffect(.regular.interactive(), in: Circle())
+
+                        Button {
+                            store.hapticImpact(.light)
+                            onOpenSettings()
+                        } label: {
+                            Image(systemName: "gearshape")
+                                .font(.system(size: 16, weight: .semibold))
+                                .foregroundStyle(.white)
+                                .frame(width: 40, height: 40)
                         }
                         .glassEffect(.regular.interactive(), in: Circle())
                     }
@@ -238,20 +254,8 @@ struct OverviewTabView: View {
                 dailyAllowance: budget.dailyAllowance
             )
 
-            // Featured Peelable Account Preview Cards (or Add Account Prompt when empty)
-            if !store.accounts.isEmpty {
-                let previewAccounts = featuredAccounts(shortfalls: shortfall.shortAccounts)
-                HStack(spacing: 12) {
-                    ForEach(previewAccounts) { acc in
-                        OverviewMiniAccountCard(
-                            account: acc,
-                            shortfallInfo: store.forecast(for: acc)
-                        ) {
-                            selectedTab = .wallet
-                        }
-                    }
-                }
-            } else {
+            // Clean Conditional Account / Shortfall Banner (Peel Film Removed!)
+            if store.accounts.isEmpty {
                 Button {
                     selectedTab = .wallet
                 } label: {
@@ -277,21 +281,49 @@ struct OverviewTabView: View {
                     .background(RoundedRectangle(cornerRadius: 20, style: .continuous).fill(AppTheme.cardSurface(colorScheme)))
                 }
                 .buttonStyle(.plain)
-            }
-
-            // Bento Row: Weekly Bar Chart + Bill Shortfall Card
-            HStack(spacing: 12) {
-                WeeklyMiniChartCard(points: weekly.points, totalSpent: weekly.totalSpent)
-                BillShortfallBentoCard(
-                    shortCount: shortfall.shortAccounts.count,
-                    totalGap: shortfall.totalGapBase,
-                    accountCount: store.accounts.count
-                ) {
+            } else if shortfall.shortAccounts.count > 0 {
+                // Only show compact shortfall banner when a real shortfall exists!
+                Button {
                     selectedTab = .wallet
+                } label: {
+                    HStack(spacing: 12) {
+                        Image(systemName: "exclamationmark.triangle.fill")
+                            .font(.system(size: 16, weight: .bold))
+                            .foregroundStyle(AppTheme.warningOrange)
+                            .frame(width: 36, height: 36)
+                            .background(Circle().fill(AppTheme.warningOrange.opacity(0.14)))
+
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("\(shortfall.shortAccounts.count) 张账户周期账单余额不足")
+                                .font(.system(size: 14, weight: .bold))
+                                .foregroundStyle(AppTheme.primaryInk(colorScheme))
+                            Text("预计缺口 \(store.formatAmount(shortfall.totalGapBase))，点击去钱包查看详情")
+                                .font(.system(size: 12))
+                                .foregroundStyle(AppTheme.warningOrange)
+                        }
+                        Spacer()
+                        Image(systemName: "chevron.right")
+                            .font(.system(size: 12, weight: .semibold))
+                            .foregroundStyle(AppTheme.secondaryInk(colorScheme))
+                    }
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 12)
+                    .background(
+                        RoundedRectangle(cornerRadius: 18, style: .continuous)
+                            .fill(AppTheme.warningOrange.opacity(colorScheme == .dark ? 0.16 : 0.09))
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 18, style: .continuous)
+                                    .strokeBorder(AppTheme.warningOrange.opacity(0.28), lineWidth: 1)
+                            )
+                    )
                 }
+                .buttonStyle(.plain)
             }
 
-            // Recent Transactions (Date only — NO HH:mm!)
+            // Full-Width Clean Weekly Bar Chart Card
+            WeeklyMiniChartCard(points: weekly.points, totalSpent: weekly.totalSpent)
+
+            // Recent Transactions (Exact HH:mm + Tap to Edit!)
             VStack(alignment: .leading, spacing: 12) {
                 HStack {
                     Text("最近记账")
@@ -318,7 +350,12 @@ struct OverviewTabView: View {
                     VStack(spacing: 0) {
                         let recent = Array(store.transactions.prefix(5))
                         ForEach(Array(recent.enumerated()), id: \.element.id) { idx, tx in
-                            recentTransactionRow(tx)
+                            Button {
+                                editingTransaction = tx
+                            } label: {
+                                recentTransactionRow(tx)
+                            }
+                            .buttonStyle(.plain)
                             if idx < recent.count - 1 {
                                 Divider().padding(.leading, 62)
                             }
@@ -418,18 +455,9 @@ struct OverviewTabView: View {
 
     // MARK: - Subcomponents
 
-    private func featuredAccounts(shortfalls: [AccountShortfallInfo]) -> [Account] {
-        var picked: [Account] = []
-        for s in shortfalls.prefix(2) { picked.append(s.account) }
-        for acc in store.accounts where !picked.contains(where: { $0.id == acc.id }) && picked.count < 2 {
-            picked.append(acc)
-        }
-        return picked
-    }
-
     private func recentTransactionRow(_ tx: TransactionRecord) -> some View {
         let cat = store.category(for: tx.categoryID)
-        let dateLabel = store.formattedMonthDay(tx.date)
+        let dateLabel = store.formattedDateTime(tx.date)
 
         return HStack(spacing: 12) {
             BrandIconView(
@@ -458,7 +486,7 @@ struct OverviewTabView: View {
                 Text(store.formatAmount(signedAmt, currency: tx.currency, signed: true))
                     .font(.system(size: 15, weight: .bold, design: .rounded))
                     .monospacedDigit()
-                    .foregroundStyle(tx.kind == .income ? AppTheme.incomeGreen : Color(hex: "#D93829"))
+                    .foregroundStyle(tx.kind == .income ? AppTheme.incomeGreen : AppTheme.expenseCoral)
                 Text(cat.name)
                     .font(.system(size: 11, weight: .medium))
                     .foregroundStyle(AppTheme.secondaryInk(colorScheme))
@@ -466,6 +494,7 @@ struct OverviewTabView: View {
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 12)
+        .contentShape(Rectangle())
     }
 
     private func upcomingBillRow(_ bill: RecurringBill) -> some View {
@@ -969,130 +998,7 @@ struct BudgetTicketBarView: View {
     }
 }
 
-// MARK: - Overview Mini Peelable Account Card (with Upgraded 3D Realistic Peel Film!)
-
-struct OverviewMiniAccountCard: View {
-    @Environment(LedgerStore.self) private var store
-    let account: Account
-    let shortfallInfo: AccountShortfallInfo
-    var onTap: () -> Void
-
-    private var isPeeledBinding: Binding<Bool> {
-        Binding(
-            get: { !store.settings.cardFilmEnabled || store.revealedFilmAccountIDs.contains(account.id) },
-            set: { newVal in
-                if newVal {
-                    store.revealedFilmAccountIDs.insert(account.id)
-                } else {
-                    store.revealedFilmAccountIDs.remove(account.id)
-                }
-            }
-        )
-    }
-
-    var body: some View {
-        let fg: Color = account.isLightCardText ? .white : Color(hex: "#1C1C1E")
-        let subFg: Color = account.isLightCardText ? .white.opacity(0.82) : Color(hex: "#52525B")
-
-        ZStack(alignment: .topLeading) {
-            LinearGradient(
-                colors: [Color(hex: account.primaryHex), Color(hex: account.secondaryHex)],
-                startPoint: .topLeading,
-                endPoint: .bottomTrailing
-            )
-
-            LinearGradient(
-                stops: [
-                    .init(color: .clear, location: 0.25),
-                    .init(color: .white.opacity(0.18), location: 0.50),
-                    .init(color: .clear, location: 0.72),
-                ],
-                startPoint: .topLeading,
-                endPoint: .bottomTrailing
-            )
-
-            VStack(alignment: .leading, spacing: 0) {
-                HStack(spacing: 8) {
-                    BrandIconView(
-                        brandID: account.brandID,
-                        fallbackSymbol: "creditcard.fill",
-                        fallbackHex: account.secondaryHex,
-                        size: 28,
-                        cornerRadius: 14
-                    )
-                    Text(account.name)
-                        .font(.system(size: 14, weight: .bold))
-                        .foregroundStyle(fg)
-                        .lineLimit(1)
-                    Spacer(minLength: 0)
-                }
-
-                Spacer()
-
-                HStack(spacing: 6) {
-                    SplitAmountText(
-                        amount: account.balance,
-                        currency: account.currency,
-                        integerSize: 20,
-                        fractionSize: 13,
-                        symbolSize: 14,
-                        color: fg
-                    )
-                    if store.settings.cardFilmEnabled && store.revealedFilmAccountIDs.contains(account.id) {
-                        Button {
-                            withAnimation(.spring(response: 0.35, dampingFraction: 0.8)) {
-                                _ = store.revealedFilmAccountIDs.remove(account.id)
-                            }
-                            store.hapticImpact(.light)
-                        } label: {
-                            Image(systemName: "eye")
-                                .font(.system(size: 12))
-                                .foregroundStyle(subFg)
-                        }
-                        .buttonStyle(.plain)
-                    }
-                }
-
-                Spacer().frame(height: 6)
-
-                if shortfallInfo.isShort, let d = shortfallInfo.firstShortfallDate {
-                    let m = Calendar.current.component(.month, from: d)
-                    let day = Calendar.current.component(.day, from: d)
-                    Text("\(m)月\(day)日不足 · \(store.formatAmount(shortfallInfo.shortfallAmountInBaseCurrency))")
-                        .font(.system(size: 11, weight: .medium))
-                        .foregroundStyle(subFg)
-                        .lineLimit(1)
-                } else {
-                    Text("账单余额充足")
-                        .font(.system(size: 11, weight: .medium))
-                        .foregroundStyle(subFg)
-                }
-            }
-            .padding(14)
-
-            PeelFilmOverlay(
-                isCompact: true,
-                isLightCardText: account.isLightCardText,
-                isPeeledOff: isPeeledBinding
-            ) {
-                store.hapticGearTick(intensity: 0.35)
-            }
-        }
-        .frame(height: 128)
-        .clipShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: 20, style: .continuous)
-                .strokeBorder(Color.white.opacity(0.28), lineWidth: 1)
-        )
-        .onTapGesture {
-            if isPeeledBinding.wrappedValue {
-                onTap()
-            }
-        }
-    }
-}
-
-// MARK: - Weekly Mini Bar Chart Bento Card
+// MARK: - Weekly Mini Bar Chart Card (Full-Width Clean Layout)
 
 struct WeeklyMiniChartCard: View {
     @Environment(LedgerStore.self) private var store
@@ -1106,23 +1012,23 @@ struct WeeklyMiniChartCard: View {
 
         VStack(alignment: .leading, spacing: 10) {
             HStack {
-                Text("本周")
-                    .font(.system(size: 13, weight: .medium))
+                Text("本周支出趋势")
+                    .font(.system(size: 13.5, weight: .semibold))
                     .foregroundStyle(AppTheme.secondaryInk(colorScheme))
                 Spacer()
                 Text(store.formatAmount(totalSpent))
-                    .font(.system(size: 13, weight: .bold, design: .rounded))
+                    .font(.system(size: 14, weight: .bold, design: .rounded))
                     .monospacedDigit()
                     .foregroundStyle(AppTheme.primaryInk(colorScheme))
             }
 
-            HStack(alignment: .bottom, spacing: 6) {
+            HStack(alignment: .bottom, spacing: 10) {
                 ForEach(points) { pt in
                     VStack(spacing: 5) {
                         ZStack(alignment: .bottom) {
                             Capsule()
                                 .fill(AppTheme.elevatedSurface(colorScheme))
-                                .frame(width: 9, height: 64)
+                                .frame(width: 14, height: 64)
 
                             if pt.projected > 0 {
                                 Capsule()
@@ -1131,105 +1037,27 @@ struct WeeklyMiniChartCard: View {
                                         DiagonalHatchView(color: Color(hex: "#3B62F6"), lineWidth: 2, spacing: 5)
                                     }
                                     .clipShape(Capsule())
-                                    .frame(width: 9, height: max(12, 64 * CGFloat(pt.projected / maxVal)))
+                                    .frame(width: 14, height: max(12, 64 * CGFloat(pt.projected / maxVal)))
                             }
 
                             if pt.spent > 0 {
                                 Capsule()
                                     .fill(AppTheme.budgetAccent)
-                                    .frame(width: 9, height: max(9, 64 * CGFloat(pt.spent / maxVal)))
+                                    .frame(width: 14, height: max(9, 64 * CGFloat(pt.spent / maxVal)))
                             }
                         }
                         Text(pt.label)
-                            .font(.system(size: 10, weight: pt.isToday ? .bold : .medium))
+                            .font(.system(size: 11, weight: pt.isToday ? .bold : .medium))
                             .foregroundStyle(pt.isToday ? AppTheme.primaryInk(colorScheme) : AppTheme.secondaryInk(colorScheme))
                     }
                     .frame(maxWidth: .infinity)
                 }
             }
         }
-        .padding(14)
-        .frame(height: 132)
+        .padding(16)
         .background(
             RoundedRectangle(cornerRadius: 20, style: .continuous)
                 .fill(AppTheme.cardSurface(colorScheme))
         )
-    }
-}
-
-// MARK: - Bill Shortfall Bento Card
-
-struct BillShortfallBentoCard: View {
-    @Environment(LedgerStore.self) private var store
-    @Environment(\.colorScheme) private var colorScheme
-
-    let shortCount: Int
-    let totalGap: Double
-    let accountCount: Int
-    var onTap: () -> Void
-
-    var body: some View {
-        Button(action: onTap) {
-            VStack(alignment: .leading, spacing: 0) {
-                HStack {
-                    ZStack(alignment: .leading) {
-                        RoundedRectangle(cornerRadius: 5, style: .continuous)
-                            .fill(Color(hex: "#E5E4F7"))
-                            .frame(width: 24, height: 18)
-                            .offset(x: 8)
-                        RoundedRectangle(cornerRadius: 5, style: .continuous)
-                            .fill(Color(hex: "#3846B8"))
-                            .frame(width: 26, height: 20)
-                    }
-                    Spacer()
-                    Text(accountCount == 0 ? "0 个账户" : (shortCount > 0 ? "\(shortCount) 张不足" : "余额充足"))
-                        .font(.system(size: 12, weight: .semibold))
-                        .foregroundStyle(shortCount > 0 ? AppTheme.secondaryInk(colorScheme) : AppTheme.incomeGreen)
-                }
-
-                Spacer()
-
-                Text("账单缺口")
-                    .font(.system(size: 12, weight: .medium))
-                    .foregroundStyle(AppTheme.secondaryInk(colorScheme))
-
-                if shortCount > 0 {
-                    SplitAmountText(
-                        amount: totalGap,
-                        integerSize: 21,
-                        fractionSize: 13,
-                        symbolSize: 14,
-                        color: AppTheme.warningOrange
-                    )
-                } else {
-                    Text(store.formatAmount(0))
-                        .font(.system(size: 20, weight: .heavy, design: .rounded))
-                        .foregroundStyle(AppTheme.primaryInk(colorScheme))
-                    Text("账单都够扣")
-                        .font(.system(size: 11))
-                        .foregroundStyle(AppTheme.incomeGreen)
-                }
-
-                Spacer().frame(height: 8)
-
-                GeometryReader { geo in
-                    ZStack(alignment: .leading) {
-                        Capsule()
-                            .fill(AppTheme.elevatedSurface(colorScheme))
-                        Capsule()
-                            .fill(shortCount > 0 ? AppTheme.warningOrange : AppTheme.incomeGreen)
-                            .frame(width: geo.size.width * (shortCount > 0 ? 0.34 : 1.0))
-                    }
-                }
-                .frame(height: 5)
-            }
-            .padding(14)
-            .frame(height: 132)
-            .background(
-                RoundedRectangle(cornerRadius: 20, style: .continuous)
-                    .fill(AppTheme.cardSurface(colorScheme))
-            )
-        }
-        .buttonStyle(.plain)
     }
 }

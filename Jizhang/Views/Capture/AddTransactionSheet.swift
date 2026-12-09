@@ -14,7 +14,7 @@ struct AddTransactionSheet: View {
     @State private var selectedCategoryID: String = "coffee"
     @State private var selectedAccountID: UUID?
     @State private var toAccountID: UUID?
-    @State private var date: Date = Calendar.current.startOfDay(for: Date())
+    @State private var date: Date = Date()
     @State private var note: String = ""
     @State private var selectedMerchant: (name: String, brandID: String)? = nil
 
@@ -103,20 +103,23 @@ struct AddTransactionSheet: View {
 
                         Spacer()
 
-                        // AI Vision Receipt Scan Photo Picker (Notion #5!)
+                        // AI Vision Receipt Scan Photo Picker with explicit "识图" label
                         PhotosPicker(selection: $pickedPhotoItem, matching: .images) {
-                            Group {
+                            HStack(spacing: 5) {
                                 if isScanningReceipt {
-                                    ProgressView().tint(.white)
+                                    ProgressView().tint(.white).scaleEffect(0.85)
                                 } else {
                                     Image(systemName: "camera.viewfinder")
-                                        .font(.system(size: 17, weight: .bold))
-                                        .foregroundStyle(.white)
+                                        .font(.system(size: 14, weight: .bold))
                                 }
+                                Text(isScanningReceipt ? "识别中" : "识图")
+                                    .font(.system(size: 13, weight: .bold))
                             }
-                            .frame(width: 42, height: 42)
+                            .foregroundStyle(.white)
+                            .padding(.horizontal, 12)
+                            .frame(height: 40)
                         }
-                        .glassEffect(.regular.interactive(), in: Circle())
+                        .glassEffect(.regular.interactive(), in: Capsule())
                     }
                 }
                 .padding(.horizontal, 18)
@@ -212,7 +215,7 @@ struct AddTransactionSheet: View {
 
             Spacer(minLength: 4)
 
-            // 3. Account / Date (Day Only — NO HH:mm per Notion #12!) / Note Pill Row
+            // 3. Account / Date & Time (HH:mm) / Note Pill Row
             HStack(spacing: 8) {
                 Button { showAccountPicker = true } label: {
                     let acc = store.account(for: selectedAccountID ?? store.accounts.first?.id)
@@ -231,12 +234,13 @@ struct AddTransactionSheet: View {
 
                 Button { showDatePicker = true } label: {
                     HStack(spacing: 5) {
-                        Image(systemName: "calendar").font(.system(size: 13))
-                        Text(store.formattedMonthDay(date))
-                            .font(.system(size: 13, weight: .medium))
+                        Image(systemName: "clock").font(.system(size: 12))
+                        Text(store.formattedDateTime(date))
+                            .font(.system(size: 12.5, weight: .medium))
+                            .lineLimit(1)
                     }
                     .foregroundStyle(AppTheme.primaryInk(colorScheme))
-                    .padding(.horizontal, 12)
+                    .padding(.horizontal, 11)
                     .frame(height: 40)
                     .background(Capsule().fill(AppTheme.cardSurface(colorScheme)))
                 }
@@ -277,7 +281,7 @@ struct AddTransactionSheet: View {
                         kind = parsed.kind
                         selectedCategoryID = parsed.categoryID
                         if let accID = parsed.accountID { selectedAccountID = accID }
-                        date = Calendar.current.startOfDay(for: parsed.date)
+                        date = parsed.date
                         expression = String(format: "%.2f", parsed.amount)
                         note = parsed.title
                         if let bid = parsed.brandID {
@@ -292,19 +296,7 @@ struct AddTransactionSheet: View {
             }
         }
         .sheet(isPresented: $showDatePicker) {
-            NavigationStack {
-                DatePicker("记账日期", selection: $date, displayedComponents: .date)
-                    .datePickerStyle(.graphical)
-                    .padding()
-                    .navigationTitle("选择日期")
-                    .navigationBarTitleDisplayMode(.inline)
-                    .toolbar {
-                        ToolbarItem(placement: .confirmationAction) {
-                            Button("确定") { showDatePicker = false }
-                        }
-                    }
-            }
-            .presentationDetents([.medium])
+            ChineseDateTimePickerSheet(date: $date)
         }
         .sheet(isPresented: $showAccountPicker) {
             AccountQuickPickerSheet(title: kind == .transfer ? "转出账户" : "选择账户", selectedID: $selectedAccountID)
@@ -474,10 +466,8 @@ struct AddTransactionSheet: View {
             title = selectedMerchant?.name ?? currentCategory.name
         }
 
-        // Preserve exact insertion order within chosen day while UI only ever displays month/day
-        let now = Date()
-        let cal = Calendar.current
-        let finalDate = cal.isDateInToday(date) ? now : cal.startOfDay(for: date)
+        // Preserve exact chosen date & hour/minute
+        let finalDate = date
 
         let tx = TransactionRecord(
             kind: kind,

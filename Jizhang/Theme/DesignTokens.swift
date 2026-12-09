@@ -60,6 +60,7 @@ enum AppTheme {
     static let budgetSoftLight = Color(hex: "#E6E4FA")
     static let budgetSoftDark = Color(hex: "#2E3061")
     static let incomeGreen = Color(hex: "#17A34A")
+    static let expenseCoral = Color(hex: "#E0463A")
     static let warningOrange = Color(hex: "#D9532F")
     static let stampRed = Color(hex: "#C53030")
 }

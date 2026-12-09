@@ -10,7 +10,8 @@ struct CalendarTabView: View {
     @State private var selectedDay: Date = Calendar.current.startOfDay(for: Date())
     @State private var showYearView: Bool = false
     @State private var selectedBillForDetail: RecurringBill? = nil
-    @State private var isMonthlyLedgerExpanded: Bool = false // Notion #10: collapsed by default!
+    @State private var editingTransaction: TransactionRecord? = nil
+    @State private var isMonthlyLedgerExpanded: Bool = false // Collapsed by default
 
     private let cal = Calendar.current
 
@@ -76,6 +77,9 @@ struct CalendarTabView: View {
         }
         .sheet(item: $selectedBillForDetail) { bill in
             BillDetailView(billID: bill.id)
+        }
+        .sheet(item: $editingTransaction) { tx in
+            TransactionEditorSheet(transaction: tx)
         }
     }
 
@@ -197,7 +201,7 @@ struct CalendarTabView: View {
                         Text("支 \(store.formatAmount(dayExpense))")
                             .font(.system(size: 13, weight: .bold, design: .rounded))
                             .monospacedDigit()
-                            .foregroundStyle(Color(hex: "#D93829"))
+                            .foregroundStyle(AppTheme.expenseCoral)
                     }
                 }
             }
@@ -221,12 +225,20 @@ struct CalendarTabView: View {
                     }
 
                     ForEach(dayTxs) { tx in
-                        TornTicketTransactionRow(transaction: tx)
-                            .contextMenu {
-                                Button("删除这笔记录", role: .destructive) {
-                                    store.deleteTransaction(tx.id)
-                                }
+                        Button {
+                            editingTransaction = tx
+                        } label: {
+                            TornTicketTransactionRow(transaction: tx)
+                        }
+                        .buttonStyle(.plain)
+                        .contextMenu {
+                            Button("编辑账单") {
+                                editingTransaction = tx
                             }
+                            Button("删除这笔记录", role: .destructive) {
+                                store.deleteTransaction(tx.id)
+                            }
+                        }
                     }
                 }
             }
@@ -283,21 +295,27 @@ struct CalendarTabView: View {
                     VStack(spacing: 0) {
                         ForEach(Array(monthTxs.enumerated()), id: \.element.id) { idx, tx in
                             let cat = store.category(for: tx.categoryID)
-                            HStack(spacing: 12) {
-                                BrandIconView(brandID: tx.brandID, fallbackSymbol: cat.sfSymbol, fallbackHex: cat.colorHex, size: 36, cornerRadius: 10)
-                                VStack(alignment: .leading, spacing: 2) {
-                                    Text(tx.title).font(.system(size: 14, weight: .semibold)).foregroundStyle(AppTheme.primaryInk(colorScheme))
-                                    Text(formattedMonthDay(tx.date)).font(.system(size: 11)).foregroundStyle(AppTheme.secondaryInk(colorScheme))
+                            Button {
+                                editingTransaction = tx
+                            } label: {
+                                HStack(spacing: 12) {
+                                    BrandIconView(brandID: tx.brandID, fallbackSymbol: cat.sfSymbol, fallbackHex: cat.colorHex, size: 36, cornerRadius: 10)
+                                    VStack(alignment: .leading, spacing: 2) {
+                                        Text(tx.title).font(.system(size: 14, weight: .semibold)).foregroundStyle(AppTheme.primaryInk(colorScheme))
+                                        Text(store.formattedDateTime(tx.date)).font(.system(size: 11)).foregroundStyle(AppTheme.secondaryInk(colorScheme))
+                                    }
+                                    Spacer()
+                                    let signed = tx.kind == .income ? tx.amount : -tx.amount
+                                    Text(store.formatAmount(signed, currency: tx.currency, signed: true))
+                                        .font(.system(size: 14, weight: .bold, design: .rounded))
+                                        .monospacedDigit()
+                                        .foregroundStyle(tx.kind == .income ? AppTheme.incomeGreen : AppTheme.expenseCoral)
                                 }
-                                Spacer()
-                                let signed = tx.kind == .income ? tx.amount : -tx.amount
-                                Text(store.formatAmount(signed, currency: tx.currency, signed: true))
-                                    .font(.system(size: 14, weight: .bold, design: .rounded))
-                                    .monospacedDigit()
-                                    .foregroundStyle(tx.kind == .income ? AppTheme.incomeGreen : Color(hex: "#D93829"))
+                                .padding(.horizontal, 16)
+                                .padding(.vertical, 11)
+                                .contentShape(Rectangle())
                             }
-                            .padding(.horizontal, 16)
-                            .padding(.vertical, 11)
+                            .buttonStyle(.plain)
                             if idx < monthTxs.count - 1 {
                                 Divider().padding(.leading, 62)
                             }
@@ -446,15 +464,24 @@ struct WaterCausticsCalendarCard: View {
             .filter { cal.isDate($0.date, inSameDayAs: date) }
             .sorted { $0.date < $1.date }
 
-        // Build icon stack for cell (prioritize bills first, then transactions)
-        var badges: [StackedIconBadge] = dayBills.map {
+        let daySpent = dayTxs.filter { $0.kind == .expense }.reduce(0) { $0 + store.toBase($1.amount, currency: $1.currency) }
+        let dayIncome = dayTxs.filter { $0.kind == .income }.reduce(0) { $0 + store.toBase($1.amount, currency: $1.currency) }
+
+        // Layered cell strategy:
+        // 1) Days with recurring bills -> brand icons (stacked if multiple)
+        // 2) Days with regular spending/income -> day number + compact daily amount + soft spending heat tint
+        // 3) Quiet days -> clean day number
+        let billBadges: [StackedIconBadge] = dayBills.map {
             StackedIconBadge(brandID: $0.brandID, sfSymbol: "repeat", hex: $0.accentHex)
         }
-        for tx in dayTxs {
-            let cat = store.category(for: tx.categoryID)
-            let hex = tx.brandID != nil ? BrandCatalog.accentHex(for: tx.brandID) : cat.colorHex
-            badges.append(StackedIconBadge(brandID: tx.brandID, sfSymbol: cat.sfSymbol, hex: hex))
-        }
+
+        let heatFill: Color = {
+            if daySpent >= 300 { return AppTheme.expenseCoral.opacity(colorScheme == .dark ? 0.24 : 0.16) }
+            if daySpent >= 60 { return AppTheme.expenseCoral.opacity(colorScheme == .dark ? 0.15 : 0.09) }
+            if daySpent > 0 { return AppTheme.expenseCoral.opacity(colorScheme == .dark ? 0.09 : 0.05) }
+            if dayIncome > 0 { return AppTheme.incomeGreen.opacity(colorScheme == .dark ? 0.16 : 0.10) }
+            return .clear
+        }()
 
         return Button {
             withAnimation(.spring(response: 0.26, dampingFraction: 0.78)) {
@@ -463,29 +490,33 @@ struct WaterCausticsCalendarCard: View {
             store.hapticSelection()
         } label: {
             ZStack {
-                // Sliding Liquid Glass Square Selector (Notion #6!)
+                if !isSelected && billBadges.isEmpty && heatFill != .clear {
+                    RoundedRectangle(cornerRadius: 11, style: .continuous)
+                        .fill(heatFill)
+                }
+
+                // Sliding Liquid Glass Square Selector
                 if isSelected {
                     RoundedRectangle(cornerRadius: 13, style: .continuous)
-                        .fill(Color.white.opacity(colorScheme == .dark ? 0.16 : 0.42))
+                        .fill(Color.white.opacity(colorScheme == .dark ? 0.20 : 0.56))
                         .glassEffect(.regular, in: RoundedRectangle(cornerRadius: 13, style: .continuous))
                         .overlay(
                             RoundedRectangle(cornerRadius: 13, style: .continuous)
-                                .strokeBorder(Color.white.opacity(colorScheme == .dark ? 0.65 : 0.96), lineWidth: 1.8)
+                                .strokeBorder(Color.white.opacity(colorScheme == .dark ? 0.78 : 0.98), lineWidth: 1.8)
                         )
-                        .shadow(color: Color.black.opacity(0.14), radius: 6, y: 2)
+                        .shadow(color: Color.black.opacity(0.16), radius: 6, y: 2)
                         .matchedGeometryEffect(id: "selectedDateGlass", in: glassSelectionNS)
                 }
 
-                // Cell content: Stacked Icons when multiple entries, single icon for 1 entry, or clean date number
-                if let lead = badges.first {
+                if let lead = billBadges.first {
                     ZStack {
-                        if badges.count > 1 {
-                            let back = badges[1]
+                        if billBadges.count > 1 {
+                            let back = billBadges[1]
                             BrandIconView(
                                 brandID: back.brandID,
-                                fallbackSymbol: back.sfSymbol ?? "tag.fill",
+                                fallbackSymbol: back.sfSymbol ?? "repeat",
                                 fallbackHex: back.hex,
-                                size: 30,
+                                size: 28,
                                 cornerRadius: 8,
                                 showBorder: true
                             )
@@ -496,27 +527,40 @@ struct WaterCausticsCalendarCard: View {
 
                         BrandIconView(
                             brandID: lead.brandID,
-                            fallbackSymbol: lead.sfSymbol ?? "tag.fill",
+                            fallbackSymbol: lead.sfSymbol ?? "repeat",
                             fallbackHex: lead.hex,
-                            size: 33,
+                            size: 32,
                             cornerRadius: 9,
                             showBorder: true
                         )
                         .shadow(color: .black.opacity(0.12), radius: 3, y: 1.5)
 
-                        if badges.count > 1 {
-                            Text("\(badges.count)")
+                        if billBadges.count > 1 {
+                            Text("\(billBadges.count)")
                                 .font(.system(size: 8.5, weight: .black, design: .rounded))
                                 .foregroundStyle(.white)
                                 .frame(width: 14, height: 14)
-                                .background(Circle().fill(Color.black.opacity(0.75)))
+                                .background(Circle().fill(Color.black.opacity(0.78)))
                                 .offset(x: 13, y: -13)
                         }
                     }
+                } else if daySpent > 0 || dayIncome > 0 {
+                    VStack(spacing: 1) {
+                        Text("\(dayNum)")
+                            .font(.system(size: 13.5, weight: (isToday || isSelected) ? .black : .bold, design: .rounded))
+                            .foregroundStyle(isToday ? AppTheme.expenseCoral : (colorScheme == .dark ? Color.white.opacity(0.92) : Color.black.opacity(0.84)))
+                        Text(daySpent > 0 ? store.compactNumber(daySpent) : "+\(store.compactNumber(dayIncome))")
+                            .font(.system(size: 9.5, weight: .bold, design: .rounded))
+                            .monospacedDigit()
+                            .foregroundStyle(daySpent > 0 ? AppTheme.expenseCoral : AppTheme.incomeGreen)
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.75)
+                    }
+                    .padding(.horizontal, 2)
                 } else {
                     Text("\(dayNum)")
                         .font(.system(size: 15, weight: (isToday || isSelected) ? .black : .semibold, design: .rounded))
-                        .foregroundStyle(isToday ? Color(hex: "#D93829") : (colorScheme == .dark ? Color.white.opacity(0.88) : Color.black.opacity(0.74)))
+                        .foregroundStyle(isToday ? AppTheme.expenseCoral : (colorScheme == .dark ? Color.white.opacity(0.88) : Color.black.opacity(0.76)))
                 }
             }
             .frame(width: 44, height: 46)
@@ -542,8 +586,7 @@ struct WaterCausticsCalendarCard: View {
     }
 }
 
-// MARK: - Horizontal Torn-Off Ticket Rows (Notion #8, #9, #12)
-// Right stub: Tilted slightly bottom-right (+3.4°), tinted by icon's accent color (diluted), ~10% larger!
+// MARK: - Horizontal Torn-Off Ticket Rows (Option A: Equal-Height Refined Micro-Tear Stub!)
 
 struct TornTicketBillRow: View {
     @Environment(LedgerStore.self) private var store
@@ -556,10 +599,10 @@ struct TornTicketBillRow: View {
         let d = Calendar.current.component(.day, from: bill.nextDueDate)
         let tint = Color(hex: bill.accentHex)
 
-        HStack(spacing: 4) {
+        HStack(spacing: 2) {
             // Left main stub
             HStack(spacing: 12) {
-                BrandIconView(brandID: bill.brandID, fallbackSymbol: "repeat", fallbackHex: bill.accentHex, size: 42, cornerRadius: 12)
+                BrandIconView(brandID: bill.brandID, fallbackSymbol: "repeat", fallbackHex: bill.accentHex, size: 40, cornerRadius: 12)
                 VStack(alignment: .leading, spacing: 4) {
                     Text(bill.name)
                         .font(.system(size: 15, weight: .bold))
@@ -585,43 +628,48 @@ struct TornTicketBillRow: View {
                 Spacer(minLength: 0)
             }
             .padding(.horizontal, 14)
-            .padding(.vertical, 14)
+            .padding(.vertical, 13)
             .frame(maxWidth: .infinity)
             .background(
                 SerratedRightEdgeShape(cornerRadius: 18)
                     .fill(AppTheme.cardSurface(colorScheme))
-                    .shadow(color: .black.opacity(0.05), radius: 6, y: 3)
+                    .shadow(color: .black.opacity(0.045), radius: 5, y: 2)
             )
 
-            // Right torn-off price stub: ~10% larger + diluted icon color + tilted toward bottom-right
-            VStack(spacing: 3) {
+            // Right stub: strictly equal height, interlocking serrated edge, subtle +1.6° micro-tear
+            VStack(spacing: 2) {
                 Text(store.formatAmount(store.toBase(bill.amount, currency: bill.currency)))
-                    .font(.system(size: 17, weight: .heavy, design: .rounded))
+                    .font(.system(size: 16, weight: .heavy, design: .rounded))
                     .monospacedDigit()
-                    .foregroundStyle(Color(hex: "#D93829"))
+                    .foregroundStyle(AppTheme.expenseCoral)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.8)
                 if bill.currency != store.settings.baseCurrency {
                     Text(store.formatAmount(bill.amount, currency: bill.currency))
-                        .font(.system(size: 11.5, weight: .semibold, design: .rounded))
+                        .font(.system(size: 11, weight: .semibold, design: .rounded))
+                        .foregroundStyle(AppTheme.secondaryInk(colorScheme))
+                } else {
+                    Text(bill.cycle.rawValue)
+                        .font(.system(size: 11, weight: .medium))
                         .foregroundStyle(AppTheme.secondaryInk(colorScheme))
                 }
             }
             .padding(.horizontal, 8)
-            .frame(width: 118)
+            .frame(width: 112)
             .frame(maxHeight: .infinity)
             .background(
                 ZStack {
-                    SerratedLeftEdgeShape(cornerRadius: 19)
+                    SerratedLeftEdgeShape(cornerRadius: 18)
                         .fill(AppTheme.cardSurface(colorScheme))
-                    SerratedLeftEdgeShape(cornerRadius: 19)
-                        .fill(tint.opacity(colorScheme == .dark ? 0.26 : 0.14))
-                    SerratedLeftEdgeShape(cornerRadius: 19)
-                        .stroke(tint.opacity(0.28), lineWidth: 1)
+                    SerratedLeftEdgeShape(cornerRadius: 18)
+                        .fill(tint.opacity(colorScheme == .dark ? 0.22 : 0.12))
+                    SerratedLeftEdgeShape(cornerRadius: 18)
+                        .stroke(tint.opacity(0.24), lineWidth: 1)
                 }
-                .shadow(color: tint.opacity(0.14), radius: 8, x: 2, y: 4)
+                .shadow(color: tint.opacity(0.11), radius: 6, x: 1, y: 3)
             )
-            .scaleEffect(1.08)
-            .rotationEffect(.degrees(3.4), anchor: .topLeading)
-            .offset(x: 2, y: 3)
+            .rotationEffect(.degrees(1.6), anchor: .topLeading)
+            .offset(x: 1, y: 1.5)
         }
         .fixedSize(horizontal: false, vertical: true)
     }
@@ -640,7 +688,7 @@ struct TornTicketTransactionRow: View {
         let isIncome = transaction.kind == .income
 
         ZStack(alignment: .trailing) {
-            HStack(spacing: 4) {
+            HStack(spacing: 2) {
                 HStack(spacing: 12) {
                     BrandIconView(brandID: transaction.brandID, fallbackSymbol: cat.sfSymbol, fallbackHex: cat.colorHex, size: 40, cornerRadius: 12)
                     VStack(alignment: .leading, spacing: 3) {
@@ -649,9 +697,9 @@ struct TornTicketTransactionRow: View {
                             .foregroundStyle(AppTheme.primaryInk(colorScheme))
                             .lineLimit(1)
                         HStack(spacing: 6) {
-                            // Date only (no HH:mm per Notion #12!)
-                            Text(store.formattedMonthDay(transaction.date))
-                                .font(.system(size: 12))
+                            Text(store.formattedTimeOnly(transaction.date))
+                                .font(.system(size: 12, weight: .medium, design: .rounded))
+                                .monospacedDigit()
                                 .foregroundStyle(AppTheme.secondaryInk(colorScheme))
                             if let acc {
                                 Text(acc.name)
@@ -671,18 +719,20 @@ struct TornTicketTransactionRow: View {
                 .background(
                     SerratedRightEdgeShape(cornerRadius: 18)
                         .fill(AppTheme.cardSurface(colorScheme))
-                        .shadow(color: .black.opacity(0.04), radius: 5, y: 2)
+                        .shadow(color: .black.opacity(0.045), radius: 5, y: 2)
                 )
 
-                // Right price stub: ~10% larger + diluted icon color + tilted toward bottom-right (Notion #8 & #9)
+                // Right price stub: strictly equal height, subtle +1.6° micro-tear
                 VStack(spacing: 2) {
                     let signedBase = isIncome
                         ? store.toBase(transaction.amount, currency: transaction.currency)
                         : -store.toBase(transaction.amount, currency: transaction.currency)
                     Text(store.formatAmount(signedBase, signed: true))
-                        .font(.system(size: 16.5, weight: .heavy, design: .rounded))
+                        .font(.system(size: 15.5, weight: .heavy, design: .rounded))
                         .monospacedDigit()
-                        .foregroundStyle(isIncome ? AppTheme.incomeGreen : Color(hex: "#D93829"))
+                        .foregroundStyle(isIncome ? AppTheme.incomeGreen : AppTheme.expenseCoral)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.8)
                     if transaction.currency != store.settings.baseCurrency {
                         Text(store.formatAmount(transaction.amount, currency: transaction.currency))
                             .font(.system(size: 11, design: .rounded))
@@ -694,30 +744,30 @@ struct TornTicketTransactionRow: View {
                     }
                 }
                 .padding(.horizontal, 8)
-                .frame(width: 116)
+                .frame(width: 112)
                 .frame(maxHeight: .infinity)
                 .background(
                     ZStack {
-                        SerratedLeftEdgeShape(cornerRadius: 19)
+                        SerratedLeftEdgeShape(cornerRadius: 18)
                             .fill(AppTheme.cardSurface(colorScheme))
-                        SerratedLeftEdgeShape(cornerRadius: 19)
-                            .fill(tint.opacity(colorScheme == .dark ? 0.25 : 0.14))
-                        SerratedLeftEdgeShape(cornerRadius: 19)
-                            .stroke(tint.opacity(0.28), lineWidth: 1)
+                        SerratedLeftEdgeShape(cornerRadius: 18)
+                            .fill(tint.opacity(colorScheme == .dark ? 0.22 : 0.12))
+                        SerratedLeftEdgeShape(cornerRadius: 18)
+                            .stroke(tint.opacity(0.24), lineWidth: 1)
                     }
-                    .shadow(color: tint.opacity(0.14), radius: 8, x: 2, y: 4)
+                    .shadow(color: tint.opacity(0.11), radius: 6, x: 1, y: 3)
                 )
-                .scaleEffect(1.08)
-                .rotationEffect(.degrees(3.4), anchor: .topLeading)
-                .offset(x: 2, y: 3)
+                .rotationEffect(.degrees(1.6), anchor: .topLeading)
+                .offset(x: 1, y: 1.5)
             }
             .fixedSize(horizontal: false, vertical: true)
 
             if transaction.isAutoCharged {
-                PaidRubberStampView(date: transaction.date, size: 52)
-                    .offset(x: -116, y: 2)
+                PaidRubberStampView(date: transaction.date, size: 50)
+                    .offset(x: -112, y: 2)
             }
         }
+        .contentShape(Rectangle())
     }
 }
 
@@ -788,7 +838,7 @@ struct YearCalendarView: View {
                                     Spacer(minLength: 2)
                                     Text(mNet == 0 ? "¥0" : (mNet < 0 ? "-\(store.compactNumber(abs(mNet)))" : store.compactNumber(mNet)))
                                         .font(.system(size: 11, weight: .semibold, design: .rounded))
-                                        .foregroundStyle(mNet > 0 ? AppTheme.incomeGreen : (mNet < 0 ? Color(hex: "#D93829") : .secondary))
+                                        .foregroundStyle(mNet > 0 ? AppTheme.incomeGreen : (mNet < 0 ? AppTheme.expenseCoral : .secondary))
                                 }
                                 .padding(12)
                                 .frame(height: 112, alignment: .topLeading)

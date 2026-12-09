@@ -476,6 +476,8 @@ struct CategoryTransactionsSheet: View {
     let anchorDate: Date
     let isYearly: Bool
 
+    @State private var editingTransaction: TransactionRecord? = nil
+
     var body: some View {
         let source = isYearly ? store.transactions(inYearOf: anchorDate) : store.transactions(inMonthOf: anchorDate)
         let items = source.filter { $0.categoryID == category.id && $0.kind == .expense }
@@ -483,15 +485,21 @@ struct CategoryTransactionsSheet: View {
         NavigationStack {
             List {
                 ForEach(items) { tx in
-                    HStack(spacing: 12) {
-                        BrandIconView(brandID: tx.brandID, fallbackSymbol: category.sfSymbol, fallbackHex: category.colorHex, size: 36, cornerRadius: 10)
-                        VStack(alignment: .leading) {
-                            Text(tx.title).font(.headline)
-                            Text(tx.date, style: .date).font(.caption).foregroundStyle(.secondary)
+                    Button {
+                        editingTransaction = tx
+                    } label: {
+                        HStack(spacing: 12) {
+                            BrandIconView(brandID: tx.brandID, fallbackSymbol: category.sfSymbol, fallbackHex: category.colorHex, size: 36, cornerRadius: 10)
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(tx.title).font(.headline).foregroundStyle(.primary)
+                                Text(store.formattedDateTime(tx.date)).font(.caption).foregroundStyle(.secondary)
+                            }
+                            Spacer()
+                            Text(store.formatAmount(-tx.amount, currency: tx.currency, signed: true))
+                                .font(.system(size: 15, weight: .bold, design: .rounded))
+                                .monospacedDigit()
+                                .foregroundStyle(AppTheme.expenseCoral)
                         }
-                        Spacer()
-                        Text(store.formatAmount(-tx.amount, currency: tx.currency, signed: true))
-                            .font(.system(size: 15, weight: .bold, design: .rounded))
                     }
                 }
             }
@@ -501,6 +509,9 @@ struct CategoryTransactionsSheet: View {
                 ToolbarItem(placement: .confirmationAction) {
                     Button("完成") { dismiss() }
                 }
+            }
+            .sheet(item: $editingTransaction) { tx in
+                TransactionEditorSheet(transaction: tx)
             }
         }
     }

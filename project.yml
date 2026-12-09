@@ -11,7 +11,6 @@ settings:
     SWIFT_STRICT_CONCURRENCY: minimal
     ENABLE_USER_SCRIPT_SANDBOXING: NO
     CODE_SIGN_STYLE: Manual
-    ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
 
 targets:
   Jizhang:
@@ -22,10 +21,19 @@ targets:
       - path: Jizhang
         excludes:
           - "README.md"
+          - "*.entitlements"
+    entitlements:
+      path: Jizhang/Jizhang.entitlements
+    dependencies:
+      - target: JizhangWidget
+        embed: true
     info:
       path: Jizhang/Info.plist
       properties:
         CFBundleDisplayName: "记账"
+        CFBundleDevelopmentRegion: "zh_CN"
+        CFBundleLocalizations:
+          - "zh_CN"
         CFBundleShortVersionString: "$(MARKETING_VERSION)"
         CFBundleVersion: "$(CURRENT_PROJECT_VERSION)"
         UILaunchScreen:
@@ -34,7 +42,7 @@ targets:
           UIApplicationSupportsMultipleScenes: false
         UISupportedInterfaceOrientations:
           - UIInterfaceOrientationPortrait
-        NSCameraUsageDescription: "用于拍摄小票或账单进行 AI 识图一键记账"
+        NSCameraUsageDescription: "用于拍摄小票或账单进行 DeepSeek AI 识图一键记账"
         NSPhotoLibraryUsageDescription: "用于选取账单截图或消费小票进行 AI 识图一键记账"
         NSUserNotificationsUsageDescription: "用于在周期账单到期前按设定时间发送扣款提醒"
         CFBundleURLTypes:
@@ -44,11 +52,49 @@ targets:
               - jizhang
     settings:
       base:
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
         PRODUCT_NAME: Jizhang
         PRODUCT_BUNDLE_IDENTIFIER: com.xinyunhang.jizhang
-        MARKETING_VERSION: "1.1.1"
-        CURRENT_PROJECT_VERSION: "3"
+        MARKETING_VERSION: "1.2.0"
+        CURRENT_PROJECT_VERSION: "4"
         TARGETED_DEVICE_FAMILY: "1"
         SUPPORTS_MACCATALYST: NO
-    scheme:
-      testTargets: []
+
+  JizhangWidget:
+    type: app-extension
+    platform: iOS
+    deploymentTarget: "26.0"
+    sources:
+      - path: JizhangWidget
+        excludes:
+          - "*.entitlements"
+      - path: Jizhang/Shared
+    entitlements:
+      path: JizhangWidget/JizhangWidget.entitlements
+    info:
+      path: JizhangWidget/Info.plist
+      properties:
+        CFBundleDisplayName: "记账小组件"
+        CFBundleDevelopmentRegion: "zh_CN"
+        CFBundleLocalizations:
+          - "zh_CN"
+        CFBundleShortVersionString: "$(MARKETING_VERSION)"
+        CFBundleVersion: "$(CURRENT_PROJECT_VERSION)"
+        NSExtension:
+          NSExtensionPointIdentifier: com.apple.widgetkit-extension
+    settings:
+      base:
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        PRODUCT_NAME: JizhangWidget
+        PRODUCT_BUNDLE_IDENTIFIER: com.xinyunhang.jizhang.widget
+        MARKETING_VERSION: "1.2.0"
+        CURRENT_PROJECT_VERSION: "4"
+        TARGETED_DEVICE_FAMILY: "1"
+        APPLICATION_EXTENSION_API_ONLY: YES
+
+schemes:
+  Jizhang:
+    build:
+      targets:
+        Jizhang: all
+        JizhangWidget: all

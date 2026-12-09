@@ -8,6 +8,7 @@ struct SearchLedgerView: View {
 
     @State private var query: String = ""
     @State private var selectedBill: RecurringBill? = nil
+    @State private var editingTransaction: TransactionRecord? = nil
 
     private var matchingTransactions: [TransactionRecord] {
         let q = query.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
@@ -89,7 +90,12 @@ struct SearchLedgerView: View {
                                 .padding(.vertical, 32)
                         } else {
                             ForEach(matchingTransactions) { tx in
-                                TornTicketTransactionRow(transaction: tx)
+                                Button {
+                                    editingTransaction = tx
+                                } label: {
+                                    TornTicketTransactionRow(transaction: tx)
+                                }
+                                .buttonStyle(.plain)
                             }
                         }
                     }
@@ -102,6 +108,9 @@ struct SearchLedgerView: View {
             .searchable(text: $query, prompt: "搜索流水、商户、订阅、备注...")
             .sheet(item: $selectedBill) { bill in
                 BillDetailView(billID: bill.id)
+            }
+            .sheet(item: $editingTransaction) { tx in
+                TransactionEditorSheet(transaction: tx)
             }
         }
     }

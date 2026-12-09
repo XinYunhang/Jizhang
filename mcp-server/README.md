@@ -25,7 +25,7 @@ npx wrangler deploy
 `https://jizhang-mcp.<你的子域>.workers.dev`
 
 ## 接入 iPhone「记账」App
-打开 **钱包 -> 设置 -> MCP / Agent 同步**：
+打开 **概览右上角 ⚙️ 设置 -> MCP / Agent 同步**：
 - 填入你的 Worker 地址与 `MCP_API_TOKEN`
 - 开启「记账后自动双向同步」并点一次「立即双向同步」
 
@@ -44,9 +44,11 @@ npx wrangler deploy
 }
 ```
 
-### 已暴露的 5 个 MCP 工具
+### 已暴露的 7 个 MCP 工具
 - `jizhang_get_summary`：查询月度支出、收入、净收益、净资产与待扣账单数
 - `jizhang_list_transactions`：按关键词/收支类型查询账单流水
-- `jizhang_add_transaction`：让 Personal Agent 直接帮你记一笔（自动同步回 iPhone）
+- `jizhang_add_transaction`：让 Personal Agent 直接帮你记一笔（保留精确时分并自动同步回 iPhone）
+- `jizhang_add_batch`：一次性批量写入多笔账单（适合一句话拆分多笔或对账补录）
+- `jizhang_weekly_insights`：获取近 7 天/指定天数消费洞察、分类与商户排行及预算余量
 - `jizhang_list_accounts`：查询各钱包账户与余额
 - `jizhang_list_recurring`：查询在扣周期订阅账单
