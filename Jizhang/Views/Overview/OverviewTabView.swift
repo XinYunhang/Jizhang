@@ -8,21 +8,23 @@ struct OverviewTabView: View {
     var onOpenAdd: () -> Void
     var onOpenAssistant: () -> Void
 
-    @State private var selectedDeckIndex: Int = 0
+    // Continuous floating-point progress (0 ... items.count - 1) shared by Poker Deck & Gear Ruler!
+    @State private var deckProgress: CGFloat = 0
     @State private var selectedBillForDetail: RecurringBill? = nil
     @State private var showRecurringList: Bool = false
-    @State private var editingQuickLog: QuickLogTemplate? = nil
-    @State private var quickLogWarningBanner: String? = nil
-    @State private var showQuickLogManager: Bool = false
 
     private var deckItems: [TicketDeckItem] {
         store.ticketDeckItems()
     }
 
+    private var nearestIndex: Int {
+        guard !deckItems.isEmpty else { return 0 }
+        return min(max(Int(deckProgress.rounded()), 0), deckItems.count - 1)
+    }
+
     private var activeDeckItem: TicketDeckItem? {
-        guard !deckItems.isEmpty else { return nil }
-        let safeIdx = min(max(selectedDeckIndex, 0), deckItems.count - 1)
-        return deckItems[safeIdx]
+        guard deckItems.indices.contains(nearestIndex) else { return nil }
+        return deckItems[nearestIndex]
     }
 
     private var heroAccentColor: Color {
@@ -31,16 +33,12 @@ struct OverviewTabView: View {
 
     var body: some View {
         ZStack(alignment: .top) {
-            // Dynamic Brand Ambient Backdrop
             ambientBackdrop
                 .ignoresSafeArea()
 
             ScrollView(.vertical, showsIndicators: false) {
                 VStack(spacing: 0) {
-                    // 1. Top Header + 3D Ticket Deck + Tactile Ruler Scrubber
                     heroSection
-
-                    // 2. Rounded Overlapping Dashboard Sheet
                     dashboardSheet
                 }
             }
@@ -54,26 +52,10 @@ struct OverviewTabView: View {
                 RecurringListView()
             }
         }
-        .sheet(item: $editingQuickLog) { tpl in
-            QuickLogEditorSheet(
-                template: tpl,
-                warningBanner: quickLogWarningBanner
-            ) { updated in
-                store.saveQuickLog(updated)
-                editingQuickLog = nil
-                quickLogWarningBanner = nil
-            } onDelete: {
-                store.deleteQuickLog(tpl.id)
-                editingQuickLog = nil
-                quickLogWarningBanner = nil
-            }
-        }
-        .sheet(isPresented: $showQuickLogManager) {
-            QuickLogManagerSheet()
-        }
         .onChange(of: deckItems.count) { _, newCount in
-            if selectedDeckIndex >= newCount {
-                selectedDeckIndex = max(0, newCount - 1)
+            let maxIdx = CGFloat(max(newCount - 1, 0))
+            if deckProgress > maxIdx {
+                deckProgress = maxIdx
             }
         }
     }
@@ -92,22 +74,21 @@ struct OverviewTabView: View {
                 startPoint: .top,
                 endPoint: .bottom
             )
-            .animation(.easeInOut(duration: 0.42), value: activeDeckItem?.accentHex)
+            .animation(.easeInOut(duration: 0.36), value: activeDeckItem?.accentHex)
         }
     }
 
-    // MARK: - Hero Section (Header + Deck + Ruler)
+    // MARK: - Hero Section (Header + Poker-Fan Deck + Gear-Ratchet Ruler)
 
     private var heroSection: some View {
-        VStack(spacing: 14) {
-            // Top bar
+        VStack(spacing: 12) {
             HStack(alignment: .top) {
                 VStack(alignment: .leading, spacing: 3) {
                     Text(store.relativeDayHeadline(offset: activeDeckItem?.dayOffsetFromToday ?? 0))
                         .font(.system(size: 32, weight: .black, design: .rounded))
                         .foregroundStyle(.white)
                         .contentTransition(.numericText())
-                        .animation(.snappy(duration: 0.25), value: selectedDeckIndex)
+                        .animation(.snappy(duration: 0.22), value: nearestIndex)
 
                     if let d = activeDeckItem?.date {
                         Text("\(store.weekdayChinese(d)) · \(Calendar.current.component(.month, from: d))月\(Calendar.current.component(.day, from: d))日")
@@ -118,7 +99,6 @@ struct OverviewTabView: View {
 
                 Spacer()
 
-                // iOS 26 Liquid Glass Action Pair
                 GlassEffectContainer(spacing: 10) {
                     HStack(spacing: 10) {
                         Button {
@@ -148,10 +128,10 @@ struct OverviewTabView: View {
             .padding(.horizontal, 20)
             .padding(.top, 10)
 
-            // 3D Fanned Ticket Deck
-            ReceiptDeckView(
+            // Silky Poker-Card Fan Deck
+            PokerFanReceiptDeckView(
                 items: deckItems,
-                selectedIndex: $selectedDeckIndex
+                progress: $deckProgress
             ) { tapped in
                 if tapped.isEmptyTodayPlaceholder {
                     onOpenAdd()
@@ -162,19 +142,19 @@ struct OverviewTabView: View {
                     selectedTab = .calendar
                 }
             }
-            .frame(height: 232)
+            .frame(height: 236)
 
-            // Tactile Ruler Scrubber
-            DateRulerScrubber(
+            // Continuous Gear-Ratchet Ruler Scrubber (1:1 synced with deckProgress!)
+            GearRatchetRulerScrubber(
                 items: deckItems,
-                selectedIndex: $selectedDeckIndex
+                progress: $deckProgress
             )
             .frame(height: 54)
             .padding(.bottom, 10)
         }
     }
 
-    // MARK: - Overlapping Dashboard Sheet
+    // MARK: - Dashboard Sheet (QuickLog Removed per Notion #3)
 
     private var dashboardSheet: some View {
         let now = Date()
@@ -188,7 +168,6 @@ struct OverviewTabView: View {
         let remBills = store.remainingRecurringTotal(inMonthOf: now)
 
         return VStack(alignment: .leading, spacing: 18) {
-            // Grabber Pill
             HStack {
                 Spacer()
                 Capsule()
@@ -250,61 +229,7 @@ struct OverviewTabView: View {
                 dailyAllowance: budget.dailyAllowance
             )
 
-            // Quick Log Strip ("随手记")
-            VStack(alignment: .leading, spacing: 10) {
-                HStack {
-                    Text("随手记 · 点一下就记一笔")
-                        .font(.system(size: 13, weight: .medium))
-                        .foregroundStyle(AppTheme.secondaryInk(colorScheme))
-                    Spacer()
-                    Button {
-                        showQuickLogManager = true
-                    } label: {
-                        HStack(spacing: 2) {
-                            Text("编辑")
-                            Image(systemName: "chevron.right")
-                                .font(.system(size: 10, weight: .semibold))
-                        }
-                        .font(.system(size: 13, weight: .medium))
-                        .foregroundStyle(AppTheme.secondaryInk(colorScheme))
-                    }
-                    .buttonStyle(.plain)
-                }
-
-                ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(spacing: 10) {
-                        ForEach(store.quickLogs) { tpl in
-                            quickLogChip(tpl)
-                        }
-                        Button {
-                            quickLogWarningBanner = nil
-                            editingQuickLog = QuickLogTemplate(
-                                name: "",
-                                amount: 10,
-                                categoryID: "coffee",
-                                accountID: store.accounts.first?.id
-                            )
-                        } label: {
-                            HStack(spacing: 6) {
-                                Image(systemName: "plus")
-                                    .font(.system(size: 14, weight: .semibold))
-                                Text("添加")
-                                    .font(.system(size: 14, weight: .semibold))
-                            }
-                            .foregroundStyle(AppTheme.secondaryInk(colorScheme))
-                            .padding(.horizontal, 16)
-                            .frame(height: 58)
-                            .background(
-                                RoundedRectangle(cornerRadius: 18, style: .continuous)
-                                    .fill(AppTheme.cardSurface(colorScheme))
-                            )
-                        }
-                        .buttonStyle(.plain)
-                    }
-                }
-            }
-
-            // Featured Peelable Account Preview Cards (2-up)
+            // Featured Peelable Account Preview Cards (or Add Account Prompt when empty)
             if !store.accounts.isEmpty {
                 let previewAccounts = featuredAccounts(shortfalls: shortfall.shortAccounts)
                 HStack(spacing: 12) {
@@ -317,6 +242,32 @@ struct OverviewTabView: View {
                         }
                     }
                 }
+            } else {
+                Button {
+                    selectedTab = .wallet
+                } label: {
+                    HStack(spacing: 12) {
+                        Image(systemName: "wallet.bifold.fill")
+                            .font(.system(size: 18))
+                            .foregroundStyle(AppTheme.budgetAccent)
+                            .frame(width: 40, height: 40)
+                            .background(RoundedRectangle(cornerRadius: 12).fill(AppTheme.budgetAccent.opacity(0.12)))
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("添加你的第一个账户")
+                                .font(.system(size: 15, weight: .bold))
+                                .foregroundStyle(AppTheme.primaryInk(colorScheme))
+                            Text("储蓄卡、支付宝、微信或外区 Apple Store")
+                                .font(.system(size: 12))
+                                .foregroundStyle(AppTheme.secondaryInk(colorScheme))
+                        }
+                        Spacer()
+                        Image(systemName: "chevron.right")
+                            .foregroundStyle(.secondary)
+                    }
+                    .padding(14)
+                    .background(RoundedRectangle(cornerRadius: 20, style: .continuous).fill(AppTheme.cardSurface(colorScheme)))
+                }
+                .buttonStyle(.plain)
             }
 
             // Bento Row: Weekly Bar Chart + Bill Shortfall Card
@@ -331,7 +282,7 @@ struct OverviewTabView: View {
                 }
             }
 
-            // Recent Transactions
+            // Recent Transactions (Date only — NO HH:mm!)
             VStack(alignment: .leading, spacing: 12) {
                 HStack {
                     Text("最近记账")
@@ -353,7 +304,7 @@ struct OverviewTabView: View {
                 }
 
                 if store.transactions.isEmpty {
-                    emptySectionCard(title: "还没有流水记录", subtitle: "点右上角 + 号记下你的第一笔账单")
+                    emptySectionCard(title: "还没有流水记录", subtitle: "点右上角 + 号或用 AI 识图记下第一笔账单")
                 } else {
                     VStack(spacing: 0) {
                         let recent = Array(store.transactions.prefix(5))
@@ -460,77 +411,16 @@ struct OverviewTabView: View {
 
     private func featuredAccounts(shortfalls: [AccountShortfallInfo]) -> [Account] {
         var picked: [Account] = []
-        for s in shortfalls.prefix(2) {
-            picked.append(s.account)
-        }
+        for s in shortfalls.prefix(2) { picked.append(s.account) }
         for acc in store.accounts where !picked.contains(where: { $0.id == acc.id }) && picked.count < 2 {
             picked.append(acc)
         }
         return picked
     }
 
-    private func quickLogChip(_ tpl: QuickLogTemplate) -> some View {
-        let cat = store.category(for: tpl.categoryID)
-        let acc = store.account(for: tpl.accountID)
-        return Button {
-            if !store.triggerQuickLog(tpl) {
-                quickLogWarningBanner = "「\(tpl.name)」用的账户删掉了，换一个付款账户"
-                editingQuickLog = tpl
-            }
-        } label: {
-            HStack(spacing: 10) {
-                BrandIconView(
-                    brandID: tpl.brandID,
-                    fallbackSymbol: cat.sfSymbol,
-                    fallbackHex: cat.colorHex,
-                    size: 36,
-                    cornerRadius: 11
-                )
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(tpl.name)
-                        .font(.system(size: 14, weight: .bold))
-                        .foregroundStyle(AppTheme.primaryInk(colorScheme))
-                    HStack(spacing: 4) {
-                        Text(store.formatAmount(tpl.amount, forceVisible: true))
-                            .font(.system(size: 12, weight: .medium, design: .rounded))
-                            .foregroundStyle(AppTheme.secondaryInk(colorScheme))
-                        Text("·")
-                            .foregroundStyle(AppTheme.secondaryInk(colorScheme))
-                        if let acc {
-                            Text(acc.name)
-                                .font(.system(size: 12))
-                                .foregroundStyle(AppTheme.secondaryInk(colorScheme))
-                        } else {
-                            Text("账户已删")
-                                .font(.system(size: 12, weight: .semibold))
-                                .foregroundStyle(AppTheme.warningOrange)
-                        }
-                    }
-                }
-            }
-            .padding(.horizontal, 12)
-            .padding(.vertical, 10)
-            .background(
-                RoundedRectangle(cornerRadius: 18, style: .continuous)
-                    .fill(AppTheme.cardSurface(colorScheme))
-            )
-        }
-        .buttonStyle(.plain)
-        .contextMenu {
-            Button("编辑随手记") {
-                quickLogWarningBanner = nil
-                editingQuickLog = tpl
-            }
-            Button("删除", role: .destructive) {
-                store.deleteQuickLog(tpl.id)
-            }
-        }
-    }
-
     private func recentTransactionRow(_ tx: TransactionRecord) -> some View {
         let cat = store.category(for: tx.categoryID)
-        let df = DateFormatter()
-        df.dateFormat = Calendar.current.isDateInToday(tx.date) ? "'今天' HH:mm" : "M月d日 HH:mm"
+        let dateLabel = store.formattedMonthDay(tx.date)
 
         return HStack(spacing: 12) {
             BrandIconView(
@@ -546,7 +436,7 @@ struct OverviewTabView: View {
                     .font(.system(size: 15, weight: .semibold))
                     .foregroundStyle(AppTheme.primaryInk(colorScheme))
                     .lineLimit(1)
-                Text("\(df.string(from: tx.date))\(tx.note.isEmpty ? "" : " · \(tx.note)")")
+                Text("\(dateLabel)\(tx.note.isEmpty ? "" : " · \(tx.note)")")
                     .font(.system(size: 12))
                     .foregroundStyle(AppTheme.secondaryInk(colorScheme))
                     .lineLimit(1)
@@ -559,7 +449,7 @@ struct OverviewTabView: View {
                 Text(store.formatAmount(signedAmt, currency: tx.currency, signed: true))
                     .font(.system(size: 15, weight: .bold, design: .rounded))
                     .monospacedDigit()
-                    .foregroundStyle(tx.kind == .income ? AppTheme.incomeGreen : AppTheme.primaryInk(colorScheme))
+                    .foregroundStyle(tx.kind == .income ? AppTheme.incomeGreen : Color(hex: "#D93829"))
                 Text(cat.name)
                     .font(.system(size: 11, weight: .medium))
                     .foregroundStyle(AppTheme.secondaryInk(colorScheme))
@@ -639,94 +529,137 @@ struct OverviewTabView: View {
     }
 }
 
-// MARK: - 3D Fanned Receipt Ticket Deck
+// MARK: - Silky Poker-Card Fan Receipt Deck (Notion #1 & #2)
 
-struct ReceiptDeckView: View {
+struct PokerFanReceiptDeckView: View {
     @Environment(LedgerStore.self) private var store
     @Environment(\.colorScheme) private var colorScheme
 
     let items: [TicketDeckItem]
-    @Binding var selectedIndex: Int
+    @Binding var progress: CGFloat
     var onTapFront: (TicketDeckItem) -> Void
 
-    @State private var dragX: CGFloat = 0
+    @State private var dragStartProgress: CGFloat? = nil
+    @State private var lastCrossedInt: Int = 0
 
     private let pastelFanLight: [Color] = [
-        Color(hex: "#F2D7C9"),
-        Color(hex: "#CCE4F0"),
-        Color(hex: "#D5D9F4"),
-        Color(hex: "#E8D5C4"),
+        Color(hex: "#F4DCD0"),
+        Color(hex: "#CDE5F2"),
+        Color(hex: "#D9DDF6"),
+        Color(hex: "#ECDBC9"),
     ]
     private let pastelFanDark: [Color] = [
-        Color(hex: "#423029"),
-        Color(hex: "#263B48"),
-        Color(hex: "#30334C"),
-        Color(hex: "#3D352B"),
+        Color(hex: "#3A2C26"),
+        Color(hex: "#253642"),
+        Color(hex: "#2D3047"),
+        Color(hex: "#383128"),
     ]
 
     var body: some View {
-        let safeIdx = items.isEmpty ? 0 : min(max(selectedIndex, 0), items.count - 1)
+        let count = items.count
         let fanColors = colorScheme == .dark ? pastelFanDark : pastelFanLight
 
         ZStack {
-            if let current = items.indices.contains(safeIdx) ? items[safeIdx] : nil {
-                // Background fanned cards (only when there are real entries)
-                if !current.isEmptyTodayPlaceholder && items.count > 1 {
-                    ForEach([-3, 3, -2, 2, -1, 1], id: \.self) { offset in
-                        let absOff = abs(offset)
-                        let colorIdx = abs(safeIdx + offset) % fanColors.count
-                        TicketStubShape(cornerRadius: 24, notchRadius: 9, notchYRatio: 0.56)
-                            .fill(fanColors[colorIdx])
-                            .frame(width: 196, height: 214)
-                            .scaleEffect(1.0 - CGFloat(absOff) * 0.032)
-                            .rotationEffect(.degrees(Double(offset) * 5.2 + Double(dragX) * 0.015), anchor: .bottom)
-                            .offset(x: CGFloat(offset) * 14, y: CGFloat(absOff) * 4)
-                            .shadow(color: .black.opacity(0.08), radius: 6, y: 4)
-                    }
+            // Subtle decorative fan backing cards when there is only 1 real card (not empty)
+            if count == 1, let only = items.first, !only.isEmptyTodayPlaceholder {
+                ForEach([-2, 2, -1, 1], id: \.self) { slot in
+                    TicketStubShape(cornerRadius: 24, notchRadius: 9, notchYRatio: 0.58)
+                        .fill(fanColors[abs(slot) % fanColors.count])
+                        .frame(width: 196, height: 214)
+                        .scaleEffect(1.0 - CGFloat(abs(slot)) * 0.04)
+                        .rotationEffect(.degrees(Double(slot) * 6.5), anchor: .bottom)
+                        .offset(x: CGFloat(slot) * 16, y: CGFloat(abs(slot)) * 5)
+                        .shadow(color: .black.opacity(0.08), radius: 6, y: 4)
                 }
+            }
 
-                // Front active ticket stub
-                frontTicketCard(current)
-                    .offset(x: dragX)
-                    .rotationEffect(.degrees(Double(dragX) * 0.05), anchor: .bottom)
-                    .onTapGesture {
-                        store.hapticImpact(.light)
-                        onTapFront(current)
-                    }
-                    .gesture(
-                        DragGesture(minimumDistance: 12)
-                            .onChanged { value in
-                                dragX = value.translation.width * 0.65
-                            }
-                            .onEnded { value in
-                                let threshold: CGFloat = 46
-                                if value.translation.width < -threshold && safeIdx < items.count - 1 {
-                                    withAnimation(.spring(response: 0.34, dampingFraction: 0.8)) {
-                                        selectedIndex = safeIdx + 1
-                                        dragX = 0
-                                    }
-                                    store.hapticSelection()
-                                } else if value.translation.width > threshold && safeIdx > 0 {
-                                    withAnimation(.spring(response: 0.34, dampingFraction: 0.8)) {
-                                        selectedIndex = safeIdx - 1
-                                        dragX = 0
-                                    }
-                                    store.hapticSelection()
-                                } else {
-                                    withAnimation(.spring(response: 0.32, dampingFraction: 0.78)) {
-                                        dragX = 0
-                                    }
+            // Render every real card smoothly positioned along a continuous poker-card fan arc!
+            ForEach(Array(items.enumerated()), id: \.element.id) { idx, item in
+                let delta = CGFloat(idx) - progress
+                let absDelta = abs(delta)
+
+                if absDelta < 3.6 {
+                    // Poker fan mathematics: bottom-anchored circular arc spread
+                    let clampedDelta = max(-3.2, min(3.2, delta))
+                    let angleDeg = Double(clampedDelta) * 10.5
+                    let arcX = clampedDelta * 48.0 - (clampedDelta * absDelta) * 4.5
+                    let arcY = absDelta * absDelta * 4.5 + absDelta * 6.0
+                    let scale = max(0.82, 1.0 - absDelta * 0.055)
+                    let opacity = max(0.0, 1.0 - max(0, absDelta - 2.3) * 0.9)
+                    let isFront = absDelta < 0.35
+
+                    ticketCardBody(item, tintOverride: isFront ? nil : fanColors[idx % fanColors.count], dimFactor: min(absDelta, 1.0))
+                        .scaleEffect(scale)
+                        .rotationEffect(.degrees(angleDeg), anchor: .bottom)
+                        .offset(x: arcX, y: arcY)
+                        .opacity(opacity)
+                        .zIndex(100.0 - Double(absDelta) * 10.0)
+                        .onTapGesture {
+                            if isFront {
+                                store.hapticImpact(.light)
+                                onTapFront(item)
+                            } else {
+                                withAnimation(.interpolatingSpring(stiffness: 230, damping: 24)) {
+                                    progress = CGFloat(idx)
                                 }
+                                store.hapticSelection()
                             }
-                    )
+                        }
+                }
             }
         }
         .frame(maxWidth: .infinity)
+        .contentShape(Rectangle())
+        .gesture(
+            DragGesture(minimumDistance: 6)
+                .onChanged { value in
+                    guard count > 1 else { return }
+                    if dragStartProgress == nil {
+                        dragStartProgress = progress
+                        lastCrossedInt = Int(progress.rounded())
+                    }
+                    let start = dragStartProgress ?? 0
+                    let raw = start - value.translation.width / 168.0
+                    let maxP = CGFloat(count - 1)
+                    // Elastic rubber-banding beyond edges
+                    let clamped: CGFloat
+                    if raw < 0 {
+                        clamped = raw * 0.25
+                    } else if raw > maxP {
+                        clamped = maxP + (raw - maxP) * 0.25
+                    } else {
+                        clamped = raw
+                    }
+                    progress = clamped
+
+                    let rounded = min(max(Int(clamped.rounded()), 0), count - 1)
+                    if rounded != lastCrossedInt {
+                        lastCrossedInt = rounded
+                        store.hapticSelection()
+                    }
+                }
+                .onEnded { value in
+                    guard count > 1 else { return }
+                    let start = dragStartProgress ?? progress
+                    dragStartProgress = nil
+                    let predicted = start - value.predictedEndTranslation.width / 168.0
+                    let target = min(max(predicted.rounded(), 0), CGFloat(count - 1))
+                    withAnimation(.interpolatingSpring(stiffness: 220, damping: 23)) {
+                        progress = target
+                    }
+                }
+        )
     }
 
-    private func frontTicketCard(_ item: TicketDeckItem) -> some View {
-        VStack(spacing: 0) {
-            // Top half
+    private func ticketCardBody(_ item: TicketDeckItem, tintOverride: Color?, dimFactor: CGFloat) -> some View {
+        let cardFill: Color = {
+            if let tint = tintOverride, dimFactor > 0.45 {
+                return tint
+            }
+            return AppTheme.ticketSurface(colorScheme)
+        }()
+
+        return VStack(spacing: 0) {
             VStack(spacing: 8) {
                 if item.isEmptyTodayPlaceholder {
                     RoundedRectangle(cornerRadius: 16, style: .continuous)
@@ -739,15 +672,36 @@ struct ReceiptDeckView: View {
                                 .foregroundStyle(AppTheme.secondaryInk(colorScheme))
                         }
                 } else {
-                    BrandIconView(
-                        brandID: item.brandID,
-                        fallbackSymbol: item.categorySF ?? "fork.knife",
-                        fallbackHex: item.accentHex,
-                        size: 62,
-                        cornerRadius: 16,
-                        showBorder: true
-                    )
-                    .shadow(color: .black.opacity(0.10), radius: 6, y: 3)
+                    // Stacked Tilted Icons (Notion #2: priority top icon + slightly tilted background icons!)
+                    ZStack {
+                        ForEach(Array(item.backIcons.enumerated().reversed()), id: \.offset) { bIdx, badge in
+                            let tilt: Double = bIdx == 0 ? -13.0 : 12.0
+                            let xOff: CGFloat = bIdx == 0 ? -10 : 10
+                            let yOff: CGFloat = bIdx == 0 ? -2 : -1
+                            BrandIconView(
+                                brandID: badge.brandID,
+                                fallbackSymbol: badge.sfSymbol ?? "tag.fill",
+                                fallbackHex: badge.hex,
+                                size: 54,
+                                cornerRadius: 14,
+                                showBorder: true
+                            )
+                            .rotationEffect(.degrees(tilt))
+                            .offset(x: xOff, y: yOff)
+                            .shadow(color: .black.opacity(0.10), radius: 4, y: 2)
+                        }
+
+                        BrandIconView(
+                            brandID: item.primaryIcon.brandID,
+                            fallbackSymbol: item.primaryIcon.sfSymbol ?? "fork.knife",
+                            fallbackHex: item.primaryIcon.hex,
+                            size: 62,
+                            cornerRadius: 16,
+                            showBorder: true
+                        )
+                        .shadow(color: .black.opacity(0.14), radius: 7, y: 3)
+                    }
+                    .frame(height: 66)
                 }
 
                 Text(item.title)
@@ -760,12 +714,11 @@ struct ReceiptDeckView: View {
                     .font(.system(size: 12, weight: .medium))
                     .foregroundStyle(AppTheme.secondaryInk(colorScheme))
             }
-            .frame(height: 126)
+            .frame(height: 128)
 
             DashedDividerLine(color: AppTheme.secondaryInk(colorScheme).opacity(0.26))
                 .padding(.horizontal, 18)
 
-            // Bottom half
             VStack(spacing: 4) {
                 SplitAmountText(
                     amount: item.baseAmount,
@@ -786,92 +739,98 @@ struct ReceiptDeckView: View {
                         .foregroundStyle(AppTheme.secondaryInk(colorScheme))
                 }
             }
-            .frame(height: 88)
+            .frame(height: 86)
         }
         .padding(.horizontal, 12)
-        .frame(width: 204, height: 220)
+        .frame(width: 204, height: 222)
         .background(
             TicketStubShape(cornerRadius: 26, notchRadius: 10, notchYRatio: 0.58)
-                .fill(AppTheme.ticketSurface(colorScheme))
-                .shadow(color: .black.opacity(colorScheme == .dark ? 0.35 : 0.14), radius: 18, y: 10)
+                .fill(cardFill)
+                .shadow(color: .black.opacity(colorScheme == .dark ? 0.35 : 0.14), radius: 16, y: 9)
         )
     }
 }
 
-// MARK: - Tactile Ruler Scrubber with Red Center Needle
+// MARK: - Continuous Mechanical Gear-Ratchet Ruler Scrubber (Notion #1)
 
-struct DateRulerScrubber: View {
+struct GearRatchetRulerScrubber: View {
     @Environment(LedgerStore.self) private var store
 
     let items: [TicketDeckItem]
-    @Binding var selectedIndex: Int
+    @Binding var progress: CGFloat
 
-    @State private var dragAccum: CGFloat = 0
+    @State private var dragStartProgress: CGFloat? = nil
+    @State private var lastGearSubTick: Int = 0
 
-    private let daySpacing: CGFloat = 52
+    private let stepSpacing: CGFloat = 62 // Distance between consecutive card notches on the ruler
 
     var body: some View {
         let cal = Calendar.current
-        let safeIdx = items.isEmpty ? 0 : min(max(selectedIndex, 0), items.count - 1)
-        let centerDate = items.indices.contains(safeIdx) ? items[safeIdx].date : Date()
-
-        let pastTxDays: Set<Date> = Set(store.transactions.filter { $0.kind == .expense }.map { cal.startOfDay(for: $0.date) })
-        let billDays: Set<Date> = Set(store.activeRecurringBills.map { cal.startOfDay(for: $0.nextDueDate) })
+        let count = max(items.count, 1)
 
         ZStack(alignment: .top) {
             GeometryReader { geo in
                 let midX = geo.size.width / 2
 
                 ZStack(alignment: .top) {
-                    // Tick marks for -4 ... +4 days around active date
-                    ForEach(-4...4, id: \.self) { delta in
-                        let dayDate = cal.date(byAdding: .day, value: delta, to: centerDate) ?? centerDate
-                        let startDay = cal.startOfDay(for: dayDate)
-                        let dayNum = cal.component(.day, from: dayDate)
-                        let x = midX + CGFloat(delta) * daySpacing + dragAccum
+                    // Render ticks smoothly shifted by -progress * stepSpacing (120Hz zero-stutter!)
+                    let visibleStart = -4
+                    let visibleEnd = count + 4
 
-                        // Major tick + Day number + Event indicator dot/ring
-                        VStack(spacing: 4) {
-                            Rectangle()
-                                .fill(Color.white.opacity(delta == 0 ? 0.0 : 0.72))
-                                .frame(width: 1.5, height: 14)
+                    ForEach(visibleStart...visibleEnd, id: \.self) { slot in
+                        let x = midX + (CGFloat(slot) - progress) * stepSpacing
+                        let isNearCenter = abs(CGFloat(slot) - progress) < 0.35
+                        let item: TicketDeckItem? = (slot >= 0 && slot < items.count) ? items[slot] : nil
+                        let fallbackDate = cal.date(byAdding: .day, value: slot, to: cal.startOfDay(for: Date())) ?? Date()
+                        let displayDate = item?.date ?? fallbackDate
+                        let dayNum = cal.component(.day, from: displayDate)
 
-                            Text(dayNum == 1 ? "\(cal.component(.month, from: dayDate))月" : "\(dayNum)")
-                                .font(.system(size: 13, weight: delta == 0 ? .bold : .medium, design: .rounded))
-                                .foregroundStyle(.white.opacity(delta == 0 ? 1.0 : 0.72))
+                        if x > -70 && x < geo.size.width + 70 {
+                            VStack(spacing: 4) {
+                                Rectangle()
+                                    .fill(Color.white.opacity(isNearCenter ? 0.0 : (item != nil ? 0.85 : 0.40)))
+                                    .frame(width: item != nil ? 1.8 : 1.2, height: item != nil ? 15 : 11)
 
-                            // Indicator underneath day number
-                            if billDays.contains(startDay) {
-                                Circle()
-                                    .strokeBorder(.white.opacity(0.9), lineWidth: 1.4)
-                                    .frame(width: 6, height: 6)
-                            } else if pastTxDays.contains(startDay) {
-                                Circle()
-                                    .fill(.white.opacity(0.85))
-                                    .frame(width: 4.5, height: 4.5)
-                            } else {
-                                Color.clear.frame(width: 6, height: 6)
+                                Text(dayNum == 1 ? "\(cal.component(.month, from: displayDate))月" : "\(dayNum)")
+                                    .font(.system(size: isNearCenter ? 14 : 12.5, weight: isNearCenter ? .black : .medium, design: .rounded))
+                                    .foregroundStyle(.white.opacity(isNearCenter ? 1.0 : (item != nil ? 0.86 : 0.45)))
+
+                                if let item {
+                                    if item.isUpcomingBill {
+                                        Circle()
+                                            .strokeBorder(.white.opacity(0.95), lineWidth: 1.5)
+                                            .frame(width: 6, height: 6)
+                                    } else if !item.isEmptyTodayPlaceholder {
+                                        Circle()
+                                            .fill(.white.opacity(0.9))
+                                            .frame(width: 5, height: 5)
+                                    } else {
+                                        Circle()
+                                            .strokeBorder(.white.opacity(0.55), lineWidth: 1.2)
+                                            .frame(width: 5, height: 5)
+                                    }
+                                } else {
+                                    Color.clear.frame(width: 6, height: 6)
+                                }
                             }
-                        }
-                        .position(x: x, y: 26)
+                            .position(x: x, y: 27)
 
-                        // 4 minor sub-ticks to the right
-                        if delta < 4 {
+                            // 4 fine gear sub-ticks between major notches
                             ForEach(1...4, id: \.self) { sub in
-                                let sx = x + CGFloat(sub) * (daySpacing / 5.0)
+                                let sx = x + CGFloat(sub) * (stepSpacing / 5.0)
                                 Rectangle()
                                     .fill(Color.white.opacity(0.32))
-                                    .frame(width: 1, height: 7)
+                                    .frame(width: 1, height: sub == 2 || sub == 3 ? 8.5 : 6.5)
                                     .position(x: sx, y: 11)
                             }
                         }
                     }
 
-                    // Signature Vertical Red Center Needle
+                    // Fixed Red Center Needle
                     RoundedRectangle(cornerRadius: 1.5)
                         .fill(Color(hex: "#F04438"))
-                        .frame(width: 2.5, height: 24)
-                        .position(x: midX, y: 7)
+                        .frame(width: 2.6, height: 24)
+                        .position(x: midX, y: 8)
                 }
                 .mask(
                     LinearGradient(
@@ -889,30 +848,52 @@ struct DateRulerScrubber: View {
         }
         .contentShape(Rectangle())
         .gesture(
-            DragGesture(minimumDistance: 6)
+            DragGesture(minimumDistance: 2)
                 .onChanged { value in
-                    dragAccum = value.translation.width * 0.45
-                }
-                .onEnded { value in
-                    let steps = Int((-value.translation.width / 44).rounded())
-                    if steps != 0 && !items.isEmpty {
-                        let next = min(max(safeIdx + steps, 0), items.count - 1)
-                        if next != safeIdx {
-                            withAnimation(.spring(response: 0.3, dampingFraction: 0.82)) {
-                                selectedIndex = next
-                            }
-                            store.hapticSelection()
+                    guard items.count > 1 else { return }
+                    if dragStartProgress == nil {
+                        dragStartProgress = progress
+                        lastGearSubTick = Int((progress * 5.0).rounded())
+                    }
+                    let start = dragStartProgress ?? 0
+                    let raw = start - value.translation.width / stepSpacing
+                    let maxP = CGFloat(items.count - 1)
+                    let clamped: CGFloat
+                    if raw < 0 {
+                        clamped = raw * 0.22
+                    } else if raw > maxP {
+                        clamped = maxP + (raw - maxP) * 0.22
+                    } else {
+                        clamped = raw
+                    }
+                    progress = clamped
+
+                    // Mechanical gear-ratchet haptic tick on EVERY 1/5 sub-tick!
+                    let subTick = Int((clamped * 5.0).rounded())
+                    if subTick != lastGearSubTick {
+                        lastGearSubTick = subTick
+                        if subTick % 5 == 0 {
+                            store.hapticGearTick(intensity: 0.85) // Heavy major notch click
+                        } else {
+                            store.hapticGearTick(intensity: 0.36) // Crisp fine gear tooth click
                         }
                     }
-                    withAnimation(.spring(response: 0.28, dampingFraction: 0.82)) {
-                        dragAccum = 0
+                }
+                .onEnded { value in
+                    guard items.count > 1 else { return }
+                    let start = dragStartProgress ?? progress
+                    dragStartProgress = nil
+                    let predicted = start - value.predictedEndTranslation.width / stepSpacing
+                    let target = min(max(predicted.rounded(), 0), CGFloat(items.count - 1))
+                    withAnimation(.interpolatingSpring(stiffness: 230, damping: 24)) {
+                        progress = target
                     }
                 }
         )
     }
 }
 
-// MARK: - Budget Ticket Bar ("已花 15% | 预算还剩")
+// MARK: - Budget Ticket Bar
 
 struct BudgetTicketBarView: View {
     @Environment(LedgerStore.self) private var store
@@ -929,7 +910,6 @@ struct BudgetTicketBarView: View {
 
         GeometryReader { geo in
             ZStack(alignment: .leading) {
-                // Remaining diagonal-hatched background
                 Rectangle()
                     .fill(AppTheme.elevatedSurface(colorScheme))
                     .overlay {
@@ -940,12 +920,10 @@ struct BudgetTicketBarView: View {
                         )
                     }
 
-                // Spent soft purple fill
                 Rectangle()
                     .fill(colorScheme == .dark ? AppTheme.budgetSoftDark : AppTheme.budgetSoftLight)
                     .frame(width: geo.size.width * clampedFill)
 
-                // Labels
                 HStack {
                     VStack(alignment: .leading, spacing: 2) {
                         Text("已花 \(pct)%")
@@ -978,7 +956,7 @@ struct BudgetTicketBarView: View {
     }
 }
 
-// MARK: - Overview Mini Peelable Account Card
+// MARK: - Overview Mini Peelable Account Card (with Upgraded 3D Realistic Peel Film!)
 
 struct OverviewMiniAccountCard: View {
     @Environment(LedgerStore.self) private var store
@@ -1004,14 +982,12 @@ struct OverviewMiniAccountCard: View {
         let subFg: Color = account.isLightCardText ? .white.opacity(0.82) : Color(hex: "#52525B")
 
         ZStack(alignment: .topLeading) {
-            // Card Gradient
             LinearGradient(
                 colors: [Color(hex: account.primaryHex), Color(hex: account.secondaryHex)],
                 startPoint: .topLeading,
                 endPoint: .bottomTrailing
             )
 
-            // Subtle Diagonal Silk Highlight
             LinearGradient(
                 stops: [
                     .init(color: .clear, location: 0.25),
@@ -1081,13 +1057,12 @@ struct OverviewMiniAccountCard: View {
             }
             .padding(14)
 
-            // 3D Protective Peel Film Overlay
             PeelFilmOverlay(
                 isCompact: true,
                 isLightCardText: account.isLightCardText,
                 isPeeledOff: isPeeledBinding
             ) {
-                store.hapticImpact(.medium)
+                store.hapticGearTick(intensity: 0.35)
             }
         }
         .frame(height: 128)
@@ -1184,7 +1159,6 @@ struct BillShortfallBentoCard: View {
         Button(action: onTap) {
             VStack(alignment: .leading, spacing: 0) {
                 HStack {
-                    // Mini stacked card emblem
                     ZStack(alignment: .leading) {
                         RoundedRectangle(cornerRadius: 5, style: .continuous)
                             .fill(Color(hex: "#E5E4F7"))
@@ -1244,284 +1218,5 @@ struct BillShortfallBentoCard: View {
             )
         }
         .buttonStyle(.plain)
-    }
-}
-
-// MARK: - Quick Log Editor & Manager Sheets
-
-struct QuickLogEditorSheet: View {
-    @Environment(LedgerStore.self) private var store
-    @Environment(\.dismiss) private var dismiss
-    @Environment(\.colorScheme) private var colorScheme
-
-    let warningBanner: String?
-    @State private var name: String
-    @State private var amountText: String
-    @State private var categoryID: String
-    @State private var accountID: UUID?
-    @State private var merchantName: String?
-    @State private var brandID: String?
-    let templateID: UUID
-    let onSave: (QuickLogTemplate) -> Void
-    let onDelete: () -> Void
-
-    init(template: QuickLogTemplate, warningBanner: String?, onSave: @escaping (QuickLogTemplate) -> Void, onDelete: @escaping () -> Void) {
-        self.templateID = template.id
-        self.warningBanner = warningBanner
-        _name = State(initialValue: template.name)
-        _amountText = State(initialValue: String(format: "%.2f", template.amount))
-        _categoryID = State(initialValue: template.categoryID)
-        _accountID = State(initialValue: template.accountID)
-        _merchantName = State(initialValue: template.merchantName)
-        _brandID = State(initialValue: template.brandID)
-        self.onSave = onSave
-        self.onDelete = onDelete
-    }
-
-    var body: some View {
-        let cat = store.category(for: categoryID)
-        let accName = store.account(for: accountID)?.name ?? "未选账户"
-
-        NavigationStack {
-            ScrollView {
-                VStack(alignment: .leading, spacing: 18) {
-                    if let warningBanner {
-                        HStack(spacing: 10) {
-                            Image(systemName: "exclamationmark.triangle.fill")
-                                .foregroundStyle(AppTheme.warningOrange)
-                            Text(warningBanner)
-                                .font(.system(size: 13, weight: .semibold))
-                        }
-                        .padding(14)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .background(
-                            RoundedRectangle(cornerRadius: 16, style: .continuous)
-                                .fill(AppTheme.cardSurface(colorScheme))
-                        )
-                    }
-
-                    // Live preview pill
-                    HStack {
-                        Spacer()
-                        HStack(spacing: 10) {
-                            BrandIconView(brandID: brandID, fallbackSymbol: cat.sfSymbol, fallbackHex: cat.colorHex, size: 36, cornerRadius: 10)
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text(name.isEmpty ? "快捷模板" : name)
-                                    .font(.system(size: 14, weight: .bold))
-                                Text("\(store.settings.baseCurrency.symbol)\(amountText) · \(accName)")
-                                    .font(.system(size: 12))
-                                    .foregroundStyle(.secondary)
-                            }
-                        }
-                        .padding(.horizontal, 16)
-                        .padding(.vertical, 10)
-                        .background(RoundedRectangle(cornerRadius: 18).fill(AppTheme.cardSurface(colorScheme)))
-                        Spacer()
-                    }
-
-                    VStack(alignment: .leading, spacing: 6) {
-                        Text("名字").font(.system(size: 13, weight: .medium)).foregroundStyle(.secondary)
-                        TextField("例如：矿泉水、瑞幸咖啡", text: $name)
-                            .padding(14)
-                            .background(RoundedRectangle(cornerRadius: 14).fill(AppTheme.elevatedSurface(colorScheme)))
-                    }
-
-                    VStack(alignment: .leading, spacing: 6) {
-                        Text("每次花多少").font(.system(size: 13, weight: .medium)).foregroundStyle(.secondary)
-                        TextField("0.00", text: $amountText)
-                            .keyboardType(.decimalPad)
-                            .font(.system(size: 18, weight: .bold, design: .rounded))
-                            .padding(14)
-                            .background(RoundedRectangle(cornerRadius: 14).fill(AppTheme.elevatedSurface(colorScheme)))
-                    }
-
-                    VStack(alignment: .leading, spacing: 8) {
-                        Text("分类").font(.system(size: 13, weight: .medium)).foregroundStyle(.secondary)
-                        ScrollView(.horizontal, showsIndicators: false) {
-                            HStack(spacing: 8) {
-                                ForEach(store.categories.filter { $0.kind == .expense }) { c in
-                                    Button {
-                                        categoryID = c.id
-                                    } label: {
-                                        HStack(spacing: 6) {
-                                            Image(systemName: c.sfSymbol).font(.system(size: 13))
-                                            Text(c.name).font(.system(size: 13, weight: .semibold))
-                                        }
-                                        .padding(.horizontal, 14)
-                                        .padding(.vertical, 9)
-                                        .foregroundStyle(categoryID == c.id ? .white : AppTheme.primaryInk(colorScheme))
-                                        .background(Capsule().fill(categoryID == c.id ? Color.primary : AppTheme.elevatedSurface(colorScheme)))
-                                    }
-                                    .buttonStyle(.plain)
-                                }
-                            }
-                        }
-                    }
-
-                    VStack(alignment: .leading, spacing: 8) {
-                        Text("在哪买（可不选，选了用它的图标）").font(.system(size: 13, weight: .medium)).foregroundStyle(.secondary)
-                        ScrollView(.horizontal, showsIndicators: false) {
-                            HStack(spacing: 8) {
-                                Button {
-                                    merchantName = nil
-                                    brandID = nil
-                                } label: {
-                                    Text("不选")
-                                        .font(.system(size: 13, weight: .semibold))
-                                        .padding(.horizontal, 14)
-                                        .padding(.vertical, 9)
-                                        .foregroundStyle(brandID == nil ? .white : AppTheme.primaryInk(colorScheme))
-                                        .background(Capsule().fill(brandID == nil ? Color.primary : AppTheme.elevatedSurface(colorScheme)))
-                                }
-                                .buttonStyle(.plain)
-
-                                ForEach(BrandCatalog.commonMerchants, id: \.brandID) { m in
-                                    Button {
-                                        merchantName = m.name
-                                        brandID = m.brandID
-                                    } label: {
-                                        HStack(spacing: 6) {
-                                            BrandIconView(brandID: m.brandID, size: 20, cornerRadius: 10)
-                                            Text(m.name).font(.system(size: 13, weight: .semibold))
-                                        }
-                                        .padding(.horizontal, 12)
-                                        .padding(.vertical, 7)
-                                        .foregroundStyle(brandID == m.brandID ? .white : AppTheme.primaryInk(colorScheme))
-                                        .background(Capsule().fill(brandID == m.brandID ? Color.primary : AppTheme.elevatedSurface(colorScheme)))
-                                    }
-                                    .buttonStyle(.plain)
-                                }
-                            }
-                        }
-                    }
-
-                    VStack(alignment: .leading, spacing: 8) {
-                        Text("用什么付").font(.system(size: 13, weight: .medium)).foregroundStyle(.secondary)
-                        LazyVGrid(columns: [GridItem(.adaptive(minimum: 110), spacing: 8)], alignment: .leading, spacing: 8) {
-                            ForEach(store.accounts) { acc in
-                                Button {
-                                    accountID = acc.id
-                                } label: {
-                                    HStack(spacing: 6) {
-                                        BrandIconView(brandID: acc.brandID, fallbackSymbol: "creditcard", fallbackHex: acc.primaryHex, size: 22, cornerRadius: 11)
-                                        Text(acc.name)
-                                            .font(.system(size: 13, weight: .semibold))
-                                            .lineLimit(1)
-                                    }
-                                    .padding(.horizontal, 12)
-                                    .padding(.vertical, 8)
-                                    .frame(maxWidth: .infinity, alignment: .leading)
-                                    .foregroundStyle(accountID == acc.id ? .white : AppTheme.primaryInk(colorScheme))
-                                    .background(Capsule().fill(accountID == acc.id ? Color.primary : AppTheme.elevatedSurface(colorScheme)))
-                                }
-                                .buttonStyle(.plain)
-                            }
-                        }
-                    }
-
-                    HStack(spacing: 12) {
-                        Button(role: .destructive) {
-                            onDelete()
-                        } label: {
-                            Text("删除")
-                                .font(.system(size: 15, weight: .semibold))
-                                .frame(width: 84, height: 50)
-                                .background(Capsule().fill(AppTheme.elevatedSurface(colorScheme)))
-                        }
-
-                        Button {
-                            let val = Double(amountText) ?? 0
-                            let finalName = name.trimmingCharacters(in: .whitespacesAndNewlines)
-                            onSave(QuickLogTemplate(
-                                id: templateID,
-                                name: finalName.isEmpty ? "快捷消费" : finalName,
-                                amount: max(val, 0.01),
-                                categoryID: categoryID,
-                                accountID: accountID,
-                                merchantName: merchantName,
-                                brandID: brandID
-                            ))
-                        } label: {
-                            Text("保存")
-                                .font(.system(size: 16, weight: .bold))
-                                .foregroundStyle(.white)
-                                .frame(maxWidth: .infinity)
-                                .frame(height: 50)
-                                .background(Capsule().fill(Color.primary))
-                        }
-                    }
-                    .padding(.top, 8)
-                }
-                .padding(20)
-            }
-            .background(AppTheme.pageBackground(colorScheme))
-            .navigationTitle("编辑随手记")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button("关闭") { dismiss() }
-                }
-            }
-        }
-    }
-}
-
-struct QuickLogManagerSheet: View {
-    @Environment(LedgerStore.self) private var store
-    @Environment(\.dismiss) private var dismiss
-    @State private var editing: QuickLogTemplate? = nil
-
-    var body: some View {
-        NavigationStack {
-            List {
-                ForEach(store.quickLogs) { tpl in
-                    Button {
-                        editing = tpl
-                    } label: {
-                        HStack(spacing: 12) {
-                            let cat = store.category(for: tpl.categoryID)
-                            BrandIconView(brandID: tpl.brandID, fallbackSymbol: cat.sfSymbol, fallbackHex: cat.colorHex, size: 36, cornerRadius: 10)
-                            VStack(alignment: .leading) {
-                                Text(tpl.name).font(.headline).foregroundStyle(.primary)
-                                Text(store.account(for: tpl.accountID)?.name ?? "未绑定账户")
-                                    .font(.caption).foregroundStyle(.secondary)
-                            }
-                            Spacer()
-                            Text(store.formatAmount(tpl.amount, forceVisible: true))
-                                .font(.system(size: 15, weight: .bold, design: .rounded))
-                                .foregroundStyle(.primary)
-                        }
-                    }
-                }
-                .onDelete { idxSet in
-                    for i in idxSet {
-                        store.deleteQuickLog(store.quickLogs[i].id)
-                    }
-                }
-            }
-            .navigationTitle("管理随手记")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button("完成") { dismiss() }
-                }
-                ToolbarItem(placement: .primaryAction) {
-                    Button {
-                        editing = QuickLogTemplate(name: "", amount: 15, categoryID: "coffee", accountID: store.accounts.first?.id)
-                    } label: {
-                        Image(systemName: "plus")
-                    }
-                }
-            }
-            .sheet(item: $editing) { tpl in
-                QuickLogEditorSheet(template: tpl, warningBanner: nil) { updated in
-                    store.saveQuickLog(updated)
-                    editing = nil
-                } onDelete: {
-                    store.deleteQuickLog(tpl.id)
-                    editing = nil
-                }
-            }
-        }
     }
 }

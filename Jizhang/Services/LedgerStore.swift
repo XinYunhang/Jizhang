@@ -3,6 +3,14 @@ import SwiftUI
 import Observation
 import UIKit
 
+// MARK: - Stacked Icon Token for Ticket & Calendar Cells
+
+struct StackedIconBadge: Hashable {
+    let brandID: String?
+    let sfSymbol: String?
+    let hex: String
+}
+
 // MARK: - Analytics & Forecast Structs
 
 struct TicketDeckItem: Identifiable, Hashable {
@@ -15,8 +23,8 @@ struct TicketDeckItem: Identifiable, Hashable {
     let originalAmount: Double?
     let originalCurrency: CurrencyCode?
     let countText: String?
-    let brandID: String?
-    let categorySF: String?
+    let primaryIcon: StackedIconBadge
+    let backIcons: [StackedIconBadge]
     let accentHex: String
     let isUpcomingBill: Bool
     let recurringBillID: UUID?
@@ -24,7 +32,7 @@ struct TicketDeckItem: Identifiable, Hashable {
 }
 
 struct WeeklyBarPoint: Identifiable {
-    let id: Int // 0 = Mon .. 6 = Sun
+    let id: Int
     let label: String
     let spent: Double
     let projected: Double
@@ -101,43 +109,77 @@ final class LedgerStore {
     var assistantMessages: [AssistantMessage] = [
         AssistantMessage(
             isUser: false,
-            text: "你好，我能帮你翻翻账本。点下面的问题试试，也可以直接问，比如「上个月咖啡花了多少」「这周外卖」。"
+            text: "你好，我是 DeepSeek 记账助手。可以直接问我账本数据，或者点左下角图片按钮「识图一键记账」，也支持通过 iOS 快捷指令随时截屏记账。"
         )
     ]
     var isRefreshingRates: Bool = false
     var isAssistantLoading: Bool = false
+    var isSyncingMCP: Bool = false
+    var pendingShortcutScanRequested: Bool = false
 
-    private let storageURL: URL
     private let calendar = Calendar.current
 
-    init() {
+    static var sharedStorageURL: URL {
         let appSupport = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
             ?? FileManager.default.temporaryDirectory
         let folder = appSupport.appendingPathComponent("JizhangLedger", isDirectory: true)
         try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-        self.storageURL = folder.appendingPathComponent("ledger_v1.json")
+        // v2 clean empty-slate storage so user always tests from zero prefilled data
+        return folder.appendingPathComponent("ledger_v2.json")
+    }
 
-        loadFromDiskOrSeed()
-        if settings.autoRecordRecurring {
-            processDueRecurringBillsIfNeeded()
+    static func loadSnapshotFromDisk() -> LedgerSnapshot {
+        if let data = try? Data(contentsOf: sharedStorageURL),
+           let snap = try? JSONDecoder().decode(LedgerSnapshot.self, from: data) {
+            return snap
+        }
+        return SampleDataSeeder.makeEmptySnapshot()
+    }
+
+    static func saveSnapshotToDisk(_ snapshot: LedgerSnapshot) {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+        if let data = try? encoder.encode(snapshot) {
+            try? data.write(to: sharedStorageURL, options: .atomic)
         }
     }
 
-    // MARK: - Persistence
+    init() {
+        loadFromDiskEmptyFirst()
+        if settings.autoRecordRecurring {
+            processDueRecurringBillsIfNeeded()
+        }
+        NotificationCenter.default.addObserver(
+            forName: .jizhangLedgerDidUpdateExternally,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            self?.reloadFromDisk()
+        }
+    }
 
-    private func loadFromDiskOrSeed() {
-        if let data = try? Data(contentsOf: storageURL),
+    // MARK: - Persistence (Empty-First: ZERO prefilled sample data!)
+
+    private func loadFromDiskEmptyFirst() {
+        let url = Self.sharedStorageURL
+        if let data = try? Data(contentsOf: url),
            let snapshot = try? JSONDecoder().decode(LedgerSnapshot.self, from: data) {
             apply(snapshot: snapshot, persist: false)
         } else {
-            let sample = SampleDataSeeder.makeSampleSnapshot()
-            apply(snapshot: sample, persist: true)
+            // Strictly start completely empty for authentic real-user testing
+            let empty = SampleDataSeeder.makeEmptySnapshot()
+            apply(snapshot: empty, persist: true)
         }
+    }
+
+    func reloadFromDisk() {
+        let snap = Self.loadSnapshotFromDisk()
+        apply(snapshot: snap, persist: false)
     }
 
     func apply(snapshot: LedgerSnapshot, persist: Bool = true) {
         self.accounts = snapshot.accounts.sorted { $0.sortOrder < $1.sortOrder }
-        self.categories = snapshot.categories
+        self.categories = snapshot.categories.isEmpty ? SampleDataSeeder.defaultCategories : snapshot.categories
         self.transactions = snapshot.transactions.sorted { $0.date > $1.date }
         self.recurringBills = snapshot.recurringBills
         self.quickLogs = snapshot.quickLogs
@@ -149,7 +191,7 @@ final class LedgerStore {
 
     func makeSnapshot() -> LedgerSnapshot {
         LedgerSnapshot(
-            version: 1,
+            version: 2,
             exportedAt: Date(),
             accounts: accounts,
             categories: categories,
@@ -164,10 +206,9 @@ final class LedgerStore {
 
     func save() {
         let snap = makeSnapshot()
-        let encoder = JSONEncoder()
-        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
-        if let data = try? encoder.encode(snap) {
-            try? data.write(to: storageURL, options: .atomic)
+        Self.saveSnapshotToDisk(snap)
+        if settings.mcpAutoSync && settings.networkEnabled && !settings.mcpServerURL.isEmpty {
+            Task { await syncWithMCPServer(silent: true) }
         }
     }
 
@@ -188,17 +229,12 @@ final class LedgerStore {
     }
 
     func clearAllDataToEmpty() {
-        let empty = SampleDataSeeder.makeEmptySnapshot()
+        let currentSettings = settings
+        var empty = SampleDataSeeder.makeEmptySnapshot()
+        empty.settings = currentSettings
         apply(snapshot: empty, persist: true)
         revealedFilmAccountIDs.removeAll()
-        showToast("已清空，先在钱包里添加账户，再记第一笔吧")
-    }
-
-    func loadSampleData() {
-        let sample = SampleDataSeeder.makeSampleSnapshot()
-        apply(snapshot: sample, persist: true)
-        revealedFilmAccountIDs.removeAll()
-        showToast("已载入演示示例数据")
+        showToast("已清空全部数据，可从零开始记录")
     }
 
     // MARK: - Haptics & Toast
@@ -206,6 +242,11 @@ final class LedgerStore {
     func hapticSelection() {
         guard settings.hapticsEnabled else { return }
         UISelectionFeedbackGenerator().selectionChanged()
+    }
+
+    func hapticGearTick(intensity: CGFloat = 0.5) {
+        guard settings.hapticsEnabled else { return }
+        UIImpactFeedbackGenerator(style: .rigid).impactOccurred(intensity: intensity)
     }
 
     func hapticImpact(_ style: UIImpactFeedbackGenerator.FeedbackStyle = .light) {
@@ -237,18 +278,13 @@ final class LedgerStore {
         settings.hideAllAmounts.toggle()
         hapticImpact(.soft)
         save()
-        if settings.hideAllAmounts {
-            showToast("全部金额已隐藏，再点眼睛显示")
-        } else {
-            showToast("已恢复显示全部金额")
-        }
+        showToast(settings.hideAllAmounts ? "全部金额已隐藏，再点眼睛显示" : "已恢复显示全部金额")
     }
 
     // MARK: - Currency Conversion & Formatting
 
     func rateToCNY(for currency: CurrencyCode) -> Double {
-        if currency == .cny { return 1.0 }
-        return exchangeRates[currency.rawValue] ?? currency.defaultRateToCNY
+        currency == .cny ? 1.0 : (exchangeRates[currency.rawValue] ?? currency.defaultRateToCNY)
     }
 
     func convert(_ amount: Double, from: CurrencyCode, to: CurrencyCode) -> Double {
@@ -281,6 +317,7 @@ final class LedgerStore {
         return amount < 0 ? "-\(cur.symbol)\(numStr)" : "\(cur.symbol)\(numStr)"
     }
 
+    /// Formats net income without leading '+' for positive values, with '-' for negative values (Notion #7)
     func splitCurrencyParts(_ amount: Double, currency: CurrencyCode? = nil, forceVisible: Bool = false) -> (symbol: String, integer: String, fraction: String) {
         let cur = currency ?? settings.baseCurrency
         if settings.hideAllAmounts && !forceVisible {
@@ -329,10 +366,10 @@ final class LedgerStore {
     // MARK: - CRUD Operations
 
     func addTransaction(_ tx: TransactionRecord) {
+        // Normalize date precision cleanly while preserving chronological order within day
         transactions.insert(tx, at: 0)
         transactions.sort { $0.date > $1.date }
 
-        // Adjust account balances
         if let accID = tx.accountID, let idx = accounts.firstIndex(where: { $0.id == accID }) {
             let deltaInAccCur = convert(tx.amount, from: tx.currency, to: accounts[idx].currency)
             switch tx.kind {
@@ -367,41 +404,6 @@ final class LedgerStore {
                 }
             }
         }
-        save()
-    }
-
-    func triggerQuickLog(_ template: QuickLogTemplate) -> Bool {
-        guard let accID = template.accountID, account(for: accID) != nil else {
-            return false // Caller opens QuickLog editor with warning banner
-        }
-        let tx = TransactionRecord(
-            kind: .expense,
-            amount: template.amount,
-            currency: settings.baseCurrency,
-            date: Date(),
-            categoryID: template.categoryID,
-            accountID: accID,
-            title: template.name,
-            merchantName: template.merchantName,
-            brandID: template.brandID,
-            note: "随手记"
-        )
-        addTransaction(tx)
-        showToast("已记一笔「\(template.name)」\(formatAmount(template.amount, forceVisible: true))")
-        return true
-    }
-
-    func saveQuickLog(_ template: QuickLogTemplate) {
-        if let idx = quickLogs.firstIndex(where: { $0.id == template.id }) {
-            quickLogs[idx] = template
-        } else {
-            quickLogs.append(template)
-        }
-        save()
-    }
-
-    func deleteQuickLog(_ id: UUID) {
-        quickLogs.removeAll { $0.id == id }
         save()
     }
 
@@ -593,15 +595,82 @@ final class LedgerStore {
             }
     }
 
-    // MARK: - Overview 3D Ticket Deck & Ruler
+    // MARK: - Overview 3D Poker-Fan Ticket Deck (Notion #2 Priority Logic!)
+    // Priority:
+    // 1. If the day has active recurring bills -> prioritize recurring bill on top, stack other bills/txs tilted underneath!
+    // 2. Else if the day has expenses -> show the EARLIEST expense of that day on top, stack remaining tilted underneath!
+    // 3. Else (Today empty) -> show empty placeholder card.
 
     func ticketDeckItems() -> [TicketDeckItem] {
         let today = calendar.startOfDay(for: Date())
         var result: [TicketDeckItem] = []
 
-        // 1. Past 5 days with transactions (if any) + Today
-        let todayTxs = transactions.filter { calendar.isDate($0.date, inSameDayAs: today) && $0.kind == .expense }
-        if todayTxs.isEmpty {
+        // Today card
+        let todayBills = activeRecurringBills.filter { calendar.isDate($0.nextDueDate, inSameDayAs: today) }
+        let todayExpensesAsc = transactions
+            .filter { calendar.isDate($0.date, inSameDayAs: today) && $0.kind == .expense }
+            .sorted { $0.date < $1.date } // Earliest first!
+
+        if !todayBills.isEmpty {
+            let lead = todayBills[0]
+            let totalCount = todayBills.count + todayExpensesAsc.count
+            let totalBase = todayBills.reduce(0) { $0 + toBase($1.amount, currency: $1.currency) }
+                + todayExpensesAsc.reduce(0) { $0 + toBase($1.amount, currency: $1.currency) }
+            let primary = StackedIconBadge(brandID: lead.brandID, sfSymbol: "repeat", hex: lead.accentHex)
+            var back: [StackedIconBadge] = []
+            for b in todayBills.dropFirst().prefix(2) {
+                back.append(StackedIconBadge(brandID: b.brandID, sfSymbol: "repeat", hex: b.accentHex))
+            }
+            for tx in todayExpensesAsc.prefix(max(0, 2 - back.count)) {
+                let c = category(for: tx.categoryID)
+                back.append(StackedIconBadge(brandID: tx.brandID, sfSymbol: c.sfSymbol, hex: tx.brandID != nil ? BrandCatalog.accentHex(for: tx.brandID) : c.colorHex))
+            }
+            let title = totalCount > 1 ? "\(lead.name) 等 \(totalCount) 笔" : lead.name
+            result.append(TicketDeckItem(
+                id: "today_bill_\(lead.id.uuidString)",
+                date: today,
+                dayOffsetFromToday: 0,
+                title: title,
+                subtitle: "\(formattedShortDateWeekday(today)) · 今日待扣",
+                baseAmount: totalBase,
+                originalAmount: (totalCount == 1 && lead.currency != settings.baseCurrency) ? lead.amount : nil,
+                originalCurrency: (totalCount == 1 && lead.currency != settings.baseCurrency) ? lead.currency : nil,
+                countText: totalCount > 1 ? "\(totalCount) 笔" : nil,
+                primaryIcon: primary,
+                backIcons: back,
+                accentHex: lead.accentHex,
+                isUpcomingBill: true,
+                recurringBillID: lead.id,
+                isEmptyTodayPlaceholder: false
+            ))
+        } else if let earliest = todayExpensesAsc.first {
+            let sum = todayExpensesAsc.reduce(0) { $0 + toBase($1.amount, currency: $1.currency) }
+            let leadCat = category(for: earliest.categoryID)
+            let leadHex = earliest.brandID != nil ? BrandCatalog.accentHex(for: earliest.brandID) : leadCat.colorHex
+            let primary = StackedIconBadge(brandID: earliest.brandID, sfSymbol: leadCat.sfSymbol, hex: leadHex)
+            let back: [StackedIconBadge] = todayExpensesAsc.dropFirst().prefix(2).map { tx in
+                let c = category(for: tx.categoryID)
+                return StackedIconBadge(brandID: tx.brandID, sfSymbol: c.sfSymbol, hex: tx.brandID != nil ? BrandCatalog.accentHex(for: tx.brandID) : c.colorHex)
+            }
+            let title = todayExpensesAsc.count > 1 ? "\(earliest.title) 等 \(todayExpensesAsc.count) 笔" : earliest.title
+            result.append(TicketDeckItem(
+                id: "today_tx",
+                date: today,
+                dayOffsetFromToday: 0,
+                title: title,
+                subtitle: formattedShortDateWeekday(today),
+                baseAmount: sum,
+                originalAmount: nil,
+                originalCurrency: nil,
+                countText: "\(todayExpensesAsc.count) 笔",
+                primaryIcon: primary,
+                backIcons: back,
+                accentHex: leadHex,
+                isUpcomingBill: false,
+                recurringBillID: nil,
+                isEmptyTodayPlaceholder: false
+            ))
+        } else {
             result.append(TicketDeckItem(
                 id: "today_empty",
                 date: today,
@@ -612,63 +681,40 @@ final class LedgerStore {
                 originalAmount: nil,
                 originalCurrency: nil,
                 countText: "点一下，记一笔",
-                brandID: nil,
-                categorySF: "plus",
+                primaryIcon: StackedIconBadge(brandID: nil, sfSymbol: "plus", hex: "#965239"),
+                backIcons: [],
                 accentHex: "#965239",
                 isUpcomingBill: false,
                 recurringBillID: nil,
                 isEmptyTodayPlaceholder: true
             ))
-        } else {
-            let sum = todayTxs.reduce(0) { $0 + toBase($1.amount, currency: $1.currency) }
-            let lead = todayTxs.first!
-            let cat = category(for: lead.categoryID)
-            let title = todayTxs.count > 1 ? "\(lead.title) 等 \(todayTxs.count) 笔" : lead.title
-            result.append(TicketDeckItem(
-                id: "today_tx",
-                date: today,
-                dayOffsetFromToday: 0,
-                title: title,
-                subtitle: formattedShortDateWeekday(today),
-                baseAmount: sum,
-                originalAmount: nil,
-                originalCurrency: nil,
-                countText: "\(todayTxs.count) 笔",
-                brandID: lead.brandID,
-                categorySF: cat.sfSymbol,
-                accentHex: "#B8734B",
-                isUpcomingBill: false,
-                recurringBillID: nil,
-                isEmptyTodayPlaceholder: false
-            ))
         }
 
-        // 2. Upcoming active recurring bills grouped by day
-        let upcoming = activeRecurringBills.filter { calendar.startOfDay(for: $0.nextDueDate) >= today }
-        let grouped = Dictionary(grouping: upcoming) { calendar.startOfDay(for: $0.nextDueDate) }
-        let sortedDays = grouped.keys.sorted()
-
-        for day in sortedDays {
+        // Future days with active recurring bills (strictly after today)
+        let futureBills = activeRecurringBills.filter { calendar.startOfDay(for: $0.nextDueDate) > today }
+        let grouped = Dictionary(grouping: futureBills) { calendar.startOfDay(for: $0.nextDueDate) }
+        for day in grouped.keys.sorted() {
             guard let dayBills = grouped[day], let first = dayBills.first else { continue }
             let offset = calendar.dateComponents([.day], from: today, to: day).day ?? 0
             let totalBase = dayBills.reduce(0) { $0 + toBase($1.amount, currency: $1.currency) }
             let sameCurrency = dayBills.allSatisfy { $0.currency == first.currency }
             let totalOrig = sameCurrency ? dayBills.reduce(0) { $0 + $1.amount } : nil
             let title = dayBills.count > 1 ? "\(first.name) 等 \(dayBills.count) 笔" : first.name
-            let subtitle = "\(formattedShortDateWeekday(day)) · 待扣"
+            let primary = StackedIconBadge(brandID: first.brandID, sfSymbol: "repeat", hex: first.accentHex)
+            let back = dayBills.dropFirst().prefix(2).map { StackedIconBadge(brandID: $0.brandID, sfSymbol: "repeat", hex: $0.accentHex) }
 
             result.append(TicketDeckItem(
                 id: "bill_\(first.id.uuidString)",
                 date: day,
                 dayOffsetFromToday: offset,
                 title: title,
-                subtitle: subtitle,
+                subtitle: "\(formattedShortDateWeekday(day)) · 待扣",
                 baseAmount: totalBase,
                 originalAmount: first.currency == settings.baseCurrency ? nil : totalOrig,
                 originalCurrency: first.currency == settings.baseCurrency ? nil : first.currency,
-                countText: nil,
-                brandID: first.brandID,
-                categorySF: nil,
+                countText: dayBills.count > 1 ? "\(dayBills.count) 笔待扣" : nil,
+                primaryIcon: primary,
+                backIcons: Array(back),
                 accentHex: first.accentHex,
                 isUpcomingBill: true,
                 recurringBillID: first.id,
@@ -682,8 +728,15 @@ final class LedgerStore {
     func formattedShortDateWeekday(_ date: Date) -> String {
         let m = calendar.component(.month, from: date)
         let d = calendar.component(.day, from: date)
-        let wd = weekdayChinese(date)
-        return "\(m)月\(d)日 \(wd)"
+        return "\(m)月\(d)日 \(weekdayChinese(date))"
+    }
+
+    func formattedMonthDay(_ date: Date) -> String {
+        if calendar.isDateInToday(date) { return "今天" }
+        if calendar.isDateInYesterday(date) { return "昨天" }
+        let m = calendar.component(.month, from: date)
+        let d = calendar.component(.day, from: date)
+        return "\(m)月\(d)日"
     }
 
     func weekdayChinese(_ date: Date) -> String {
@@ -696,16 +749,14 @@ final class LedgerStore {
         if offset == 0 { return "今天" }
         if offset == 1 { return "明天" }
         if offset == -1 { return "昨天" }
-        if offset > 0 { return "\(offset) 天后" }
-        return "\(-offset) 天前"
+        return offset > 0 ? "\(offset) 天后" : "\(-offset) 天前"
     }
 
-    // MARK: - Weekly Chart & Shortfall
+    // MARK: - Weekly Chart & Account Forecast
 
     func weeklyBarPoints() -> (points: [WeeklyBarPoint], totalSpent: Double) {
         let today = calendar.startOfDay(for: Date())
-        // Find Monday of current week
-        let weekday = calendar.component(.weekday, from: today) // 1=Sun, 2=Mon...
+        let weekday = calendar.component(.weekday, from: today)
         let daysFromMonday = (weekday + 5) % 7
         guard let monday = calendar.date(byAdding: .day, value: -daysFromMonday, to: today) else {
             return ([], 0)
@@ -728,28 +779,23 @@ final class LedgerStore {
         return (points, total)
     }
 
-    // MARK: - Account Forecast & Shortfall Engine
-
     func forecast(for account: Account, horizonDays: Int = 55) -> AccountShortfallInfo {
         let today = calendar.startOfDay(for: Date())
         let endDate = calendar.date(byAdding: .day, value: horizonDays, to: today) ?? today
         let linkedBills = activeRecurringBills.filter { $0.accountID == account.id }
 
-        // Expand all upcoming occurrences within horizon
-        struct ScheduledCharge {
-            let date: Date
-            let amountInAccCur: Double
-            let name: String
-        }
-
+        struct ScheduledCharge { let date: Date; let amountInAccCur: Double; let name: String }
         var charges: [ScheduledCharge] = []
         for bill in linkedBills {
             var curDate = calendar.startOfDay(for: bill.nextDueDate)
             var guardCount = 0
             while curDate <= endDate && guardCount < 10 {
                 if curDate >= today {
-                    let amt = convert(bill.amount, from: bill.currency, to: account.currency)
-                    charges.append(ScheduledCharge(date: curDate, amountInAccCur: amt, name: bill.name))
+                    charges.append(ScheduledCharge(
+                        date: curDate,
+                        amountInAccCur: convert(bill.amount, from: bill.currency, to: account.currency),
+                        name: bill.name
+                    ))
                 }
                 curDate = calendar.startOfDay(for: bill.cycle.nextDate(after: curDate, calendar: calendar))
                 guardCount += 1
@@ -775,8 +821,6 @@ final class LedgerStore {
         points.append(ForecastStepPoint(id: idx, date: endDate, balance: running, eventLabel: nil))
 
         let shortfallAcc = (account.kind != .credit && running < 0) ? abs(running) : 0
-        let shortfallBase = toBase(shortfallAcc, currency: account.currency)
-
         return AccountShortfallInfo(
             account: account,
             currentBalance: account.balance,
@@ -784,7 +828,7 @@ final class LedgerStore {
             firstShortfallDate: firstShortDate,
             firstShortfallBillName: firstShortName,
             shortfallAmountInAccountCurrency: shortfallAcc,
-            shortfallAmountInBaseCurrency: shortfallBase,
+            shortfallAmountInBaseCurrency: toBase(shortfallAcc, currency: account.currency),
             nextBillDate: charges.first?.date,
             nextBillName: charges.first?.name,
             forecastPoints: points
@@ -794,8 +838,7 @@ final class LedgerStore {
     func allAccountShortfalls() -> (shortAccounts: [AccountShortfallInfo], totalGapBase: Double) {
         let infos = accounts.map { forecast(for: $0) }
         let short = infos.filter { $0.isShort }
-        let gap = short.reduce(0) { $0 + $1.shortfallAmountInBaseCurrency }
-        return (short, gap)
+        return (short, short.reduce(0) { $0 + $1.shortfallAmountInBaseCurrency })
     }
 
     // MARK: - Report Computations
@@ -806,16 +849,13 @@ final class LedgerStore {
             guard let mDate = calendar.date(byAdding: .month, value: -i, to: monthDate) else { continue }
             let mNum = calendar.component(.month, from: mDate)
             let isCurrent = calendar.isDate(mDate, equalTo: Date(), toGranularity: .month)
-            let spent = monthlyExpense(for: mDate)
-            let income = monthlyIncome(for: mDate)
-            let projected = isCurrent ? remainingRecurringTotal(inMonthOf: mDate).amount : 0
             list.append(SixMonthPoint(
                 id: "\(calendar.component(.year, from: mDate))-\(mNum)",
                 monthDate: mDate,
                 label: "\(mNum)月",
-                spent: spent,
-                projected: projected,
-                income: income,
+                spent: monthlyExpense(for: mDate),
+                projected: isCurrent ? remainingRecurringTotal(inMonthOf: mDate).amount : 0,
+                income: monthlyIncome(for: mDate),
                 isCurrentMonth: isCurrent
             ))
         }
@@ -831,13 +871,7 @@ final class LedgerStore {
         let grouped = Dictionary(grouping: expenses) { $0.categoryID }
         return grouped.map { catID, items in
             let sum = items.reduce(0) { $0 + toBase($1.amount, currency: $1.currency) }
-            return CategoryBreakdownPoint(
-                id: catID,
-                category: category(for: catID),
-                amount: sum,
-                percentage: sum / total,
-                count: items.count
-            )
+            return CategoryBreakdownPoint(id: catID, category: category(for: catID), amount: sum, percentage: sum / total, count: items.count)
         }
         .sorted { $0.amount > $1.amount }
     }
@@ -845,9 +879,7 @@ final class LedgerStore {
     func merchantRankings(for date: Date, isYearly: Bool) -> [MerchantRankingItem] {
         let source = isYearly ? transactions(inYearOf: date) : transactions(inMonthOf: date)
         let expenses = source.filter { $0.kind == .expense }
-        let grouped = Dictionary(grouping: expenses) { tx in
-            (tx.merchantName?.isEmpty == false ? tx.merchantName! : tx.title)
-        }
+        let grouped = Dictionary(grouping: expenses) { ($0.merchantName?.isEmpty == false ? $0.merchantName! : $0.title) }
         var raw: [(name: String, brandID: String?, hex: String, amount: Double, count: Int)] = grouped.map { name, items in
             let sum = items.reduce(0) { $0 + toBase($1.amount, currency: $1.currency) }
             let bid = items.compactMap(\.brandID).first
@@ -857,19 +889,11 @@ final class LedgerStore {
         raw.sort { $0.amount > $1.amount }
         let maxAmt = max(raw.first?.amount ?? 1, 1)
         return raw.prefix(8).map {
-            MerchantRankingItem(
-                id: $0.name,
-                name: $0.name,
-                brandID: $0.brandID,
-                accentHex: $0.hex,
-                amount: $0.amount,
-                count: $0.count,
-                shareOfTop: $0.amount / maxAmt
-            )
+            MerchantRankingItem(id: $0.name, name: $0.name, brandID: $0.brandID, accentHex: $0.hex, amount: $0.amount, count: $0.count, shareOfTop: $0.amount / maxAmt)
         }
     }
 
-    // MARK: - Network Actions
+    // MARK: - Network, AI Receipt Scan & MCP Sync Actions
 
     @MainActor
     func refreshExchangeRates() async {
@@ -879,8 +903,7 @@ final class LedgerStore {
         }
         isRefreshingRates = true
         defer { isRefreshingRates = false }
-        let updated = await ExchangeRateService.fetchLatestRatesToCNY(fallback: exchangeRates)
-        exchangeRates = updated
+        exchangeRates = await ExchangeRateService.fetchLatestRatesToCNY(fallback: exchangeRates)
         ratesUpdatedAt = Date()
         save()
         showToast("汇率已更新至最新市场价")
@@ -893,20 +916,121 @@ final class LedgerStore {
         assistantMessages.append(AssistantMessage(isUser: true, text: trimmed))
         hapticImpact(.light)
 
-        if settings.useGeminiAssistant && settings.networkEnabled && !settings.geminiAPIKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+        if settings.useAIAssistant && settings.networkEnabled && !settings.aiAPIKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             isAssistantLoading = true
             let summary = LocalAssistantEngine.ledgerSummaryContext(store: self)
-            let reply = await GeminiAssistantClient.ask(
-                apiKey: settings.geminiAPIKey,
-                model: settings.geminiModelID,
-                ledgerContext: summary,
-                question: trimmed
-            )
+            let reply = await AIAssistantClient.askChat(settings: settings, ledgerContext: summary, question: trimmed)
             isAssistantLoading = false
             assistantMessages.append(AssistantMessage(isUser: false, text: reply))
         } else {
             let reply = LocalAssistantEngine.answer(question: trimmed, store: self)
             assistantMessages.append(AssistantMessage(isUser: false, text: reply))
+        }
+    }
+
+    @MainActor
+    func scanReceiptInAssistant(image: UIImage, autoSave: Bool = false) async {
+        assistantMessages.append(AssistantMessage(isUser: true, text: "已上传账单截图，请帮我识别并记账"))
+        isAssistantLoading = true
+        let parsed = await ReceiptScannerService.parseReceipt(image: image, snapshot: makeSnapshot())
+        isAssistantLoading = false
+
+        guard parsed.amount > 0 else {
+            assistantMessages.append(AssistantMessage(isUser: false, text: "未能从图片中识别到有效金额，可以换一张更清晰的账单截图，或直接手动记一笔。"))
+            return
+        }
+
+        var msg = AssistantMessage(
+            isUser: false,
+            text: parsed.usedAI ? "已通过 DeepSeek 识别账单信息：" : "已通过本地视觉识图提取账单（配置 DeepSeek API Key 后识别更精准）：",
+            parsedReceipt: parsed,
+            receiptSaved: false
+        )
+        if autoSave {
+            commitParsedReceipt(parsed)
+            msg.receiptSaved = true
+        }
+        assistantMessages.append(msg)
+    }
+
+    func commitParsedReceipt(_ parsed: ParsedReceiptResult, messageID: UUID? = nil) {
+        let tx = TransactionRecord(
+            kind: parsed.kind,
+            amount: parsed.amount,
+            currency: parsed.currency,
+            date: calendar.startOfDay(for: parsed.date),
+            categoryID: parsed.categoryID,
+            accountID: parsed.accountID,
+            title: parsed.title,
+            merchantName: parsed.merchantName,
+            brandID: parsed.brandID,
+            note: parsed.note
+        )
+        addTransaction(tx)
+        if let mid = messageID, let idx = assistantMessages.firstIndex(where: { $0.id == mid }) {
+            assistantMessages[idx].receiptSaved = true
+        }
+        showToast("已一键入账：\(tx.title) \(formatAmount(tx.amount, currency: tx.currency, forceVisible: true))")
+    }
+
+    @MainActor
+    func handleDeepLink(_ url: URL) async {
+        guard url.scheme?.lowercased() == "jizhang" else { return }
+        if url.host?.lowercased() == "scan" {
+            if let clipImg = UIPasteboard.general.image {
+                let parsed = await ReceiptScannerService.parseReceipt(image: clipImg, snapshot: makeSnapshot())
+                if parsed.amount > 0 {
+                    commitParsedReceipt(parsed)
+                } else {
+                    pendingShortcutScanRequested = true
+                    showToast("剪贴板图片未识别到金额，请重试", isWarning: true)
+                }
+            } else {
+                pendingShortcutScanRequested = true
+            }
+        }
+    }
+
+    @MainActor
+    func syncWithMCPServer(silent: Bool = false) async {
+        guard settings.networkEnabled else {
+            if !silent { showToast("请先开启「允许联网」", isWarning: true) }
+            return
+        }
+        guard !settings.mcpServerURL.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            if !silent { showToast("请先填写 MCP 服务器地址", isWarning: true) }
+            return
+        }
+        isSyncingMCP = true
+        defer { isSyncingMCP = false }
+
+        let result = await MCPCloudSyncService.sync(
+            localSnapshot: makeSnapshot(),
+            serverURL: settings.mcpServerURL,
+            token: settings.mcpAuthToken
+        )
+        switch result {
+        case .success(let merged):
+            // Merge remote agent transactions cleanly without losing local settings
+            var existingIDs = Set(transactions.map(\.id))
+            var addedCount = 0
+            for remoteTx in merged.transactions where !existingIDs.contains(remoteTx.id) {
+                transactions.append(remoteTx)
+                existingIDs.insert(remoteTx.id)
+                addedCount += 1
+            }
+            if addedCount > 0 {
+                transactions.sort { $0.date > $1.date }
+            }
+            settings.mcpLastSyncedAt = Date()
+            Self.saveSnapshotToDisk(makeSnapshot())
+            if !silent {
+                showToast(addedCount > 0 ? "MCP 同步成功，拉取 \(addedCount) 笔 Agent 新增记录" : "MCP 云端同步完成，数据已是最新")
+            }
+        case .failure(let err):
+            if !silent {
+                showToast("MCP 同步失败：\(err.localizedDescription)", isWarning: true)
+            }
         }
     }
 }

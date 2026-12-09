@@ -1,4 +1,6 @@
 import SwiftUI
+import PhotosUI
+import UIKit
 
 struct AssistantSheetView: View {
     @Environment(LedgerStore.self) private var store
@@ -6,29 +8,27 @@ struct AssistantSheetView: View {
     @Environment(\.colorScheme) private var colorScheme
 
     @State private var inputText: String = ""
+    @State private var pickedPhoto: PhotosPickerItem? = nil
 
     private let quickPrompts = [
         "这个月花了多少?",
         "预算还剩多少?",
         "钱都花在哪儿了?",
         "周期账单和缺口情况?",
-        "咖啡花了多少?",
     ]
 
     private var modeSubtitle: String {
-        if store.settings.useGeminiAssistant && store.settings.networkEnabled && !store.settings.geminiAPIKey.isEmpty {
-            return "Gemini 联网问答 · \(store.settings.geminiModelID)"
+        if store.settings.useAIAssistant && store.settings.networkEnabled && !store.settings.aiAPIKey.isEmpty {
+            return "\(store.settings.aiProvider.rawValue) · \(store.settings.aiModelID)"
         }
-        return "本机问答 · 不联网"
+        return "DeepSeek（未填 Key 时用本机问答 + 视觉识图）"
     }
 
     var body: some View {
         VStack(spacing: 0) {
             // Header
             HStack(spacing: 14) {
-                Button {
-                    dismiss()
-                } label: {
+                Button { dismiss() } label: {
                     Image(systemName: "arrow.left")
                         .font(.system(size: 16, weight: .bold))
                         .foregroundStyle(AppTheme.primaryInk(colorScheme))
@@ -37,11 +37,12 @@ struct AssistantSheetView: View {
                 .glassEffect(.regular.interactive(), in: Circle())
 
                 VStack(alignment: .leading, spacing: 2) {
-                    Text("助手")
+                    Text("AI 记账助手")
                         .font(.system(size: 20, weight: .black, design: .rounded))
                     Text(modeSubtitle)
                         .font(.system(size: 12))
                         .foregroundStyle(AppTheme.secondaryInk(colorScheme))
+                        .lineLimit(1)
                 }
 
                 Spacer()
@@ -55,20 +56,27 @@ struct AssistantSheetView: View {
                 ScrollView {
                     LazyVStack(spacing: 12) {
                         ForEach(store.assistantMessages) { msg in
-                            HStack {
-                                if msg.isUser { Spacer(minLength: 48) }
-                                Text(msg.text)
-                                    .font(.system(size: 15))
-                                    .lineSpacing(4)
-                                    .foregroundStyle(msg.isUser ? (colorScheme == .dark ? .black : .white) : AppTheme.primaryInk(colorScheme))
-                                    .padding(.horizontal, 16)
-                                    .padding(.vertical, 12)
-                                    .background(
-                                        RoundedRectangle(cornerRadius: 20, style: .continuous)
-                                            .fill(msg.isUser ? AppTheme.primaryInk(colorScheme) : AppTheme.cardSurface(colorScheme))
-                                    )
-                                    .shadow(color: .black.opacity(0.04), radius: 5, y: 2)
-                                if !msg.isUser { Spacer(minLength: 36) }
+                            VStack(alignment: msg.isUser ? .trailing : .leading, spacing: 8) {
+                                HStack {
+                                    if msg.isUser { Spacer(minLength: 48) }
+                                    Text(msg.text)
+                                        .font(.system(size: 15))
+                                        .lineSpacing(4)
+                                        .foregroundStyle(msg.isUser ? (colorScheme == .dark ? .black : .white) : AppTheme.primaryInk(colorScheme))
+                                        .padding(.horizontal, 16)
+                                        .padding(.vertical, 12)
+                                        .background(
+                                            RoundedRectangle(cornerRadius: 20, style: .continuous)
+                                                .fill(msg.isUser ? AppTheme.primaryInk(colorScheme) : AppTheme.cardSurface(colorScheme))
+                                        )
+                                        .shadow(color: .black.opacity(0.04), radius: 5, y: 2)
+                                    if !msg.isUser { Spacer(minLength: 36) }
+                                }
+
+                                // Interactive One-Tap Receipt Card when AI scanned an image!
+                                if let receipt = msg.parsedReceipt {
+                                    parsedReceiptCard(receipt, messageID: msg.id, isSaved: msg.receiptSaved)
+                                }
                             }
                             .id(msg.id)
                         }
@@ -77,7 +85,7 @@ struct AssistantSheetView: View {
                             HStack {
                                 HStack(spacing: 8) {
                                     ProgressView()
-                                    Text("正在翻看账本...")
+                                    Text("DeepSeek 正在识别分析...")
                                         .font(.system(size: 13))
                                         .foregroundStyle(.secondary)
                                 }
@@ -98,9 +106,28 @@ struct AssistantSheetView: View {
                 }
             }
 
-            // Quick Prompt Chips
+            // Quick Prompt Chips + Clipboard Scan Shortcut
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 8) {
+                    Button {
+                        if let clip = UIPasteboard.general.image {
+                            Task { await store.scanReceiptInAssistant(image: clip) }
+                        } else {
+                            store.showToast("剪贴板里暂时没有截图", isWarning: true)
+                        }
+                    } label: {
+                        HStack(spacing: 5) {
+                            Image(systemName: "doc.on.clipboard")
+                            Text("识别剪贴板截图")
+                        }
+                        .font(.system(size: 13, weight: .bold))
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 9)
+                        .background(Capsule().fill(AppTheme.budgetAccent))
+                    }
+                    .buttonStyle(.plain)
+
                     ForEach(quickPrompts, id: \.self) { q in
                         Button {
                             Task { await store.askAssistant(q) }
@@ -111,7 +138,6 @@ struct AssistantSheetView: View {
                                 .padding(.horizontal, 14)
                                 .padding(.vertical, 9)
                                 .background(Capsule().fill(AppTheme.cardSurface(colorScheme)))
-                                .shadow(color: .black.opacity(0.04), radius: 4, y: 2)
                         }
                         .buttonStyle(.plain)
                     }
@@ -120,33 +146,94 @@ struct AssistantSheetView: View {
                 .padding(.vertical, 8)
             }
 
-            // Input Bar
+            // Bottom Input Bar with Photo Scan Button
             HStack(spacing: 10) {
-                TextField("问问你的账本...", text: $inputText)
+                PhotosPicker(selection: $pickedPhoto, matching: .images) {
+                    Image(systemName: "photo.badge.plus")
+                        .font(.system(size: 19, weight: .semibold))
+                        .foregroundStyle(AppTheme.primaryInk(colorScheme))
+                        .frame(width: 46, height: 46)
+                        .background(Circle().fill(AppTheme.cardSurface(colorScheme)))
+                }
+
+                TextField("问账本，或点左侧识图记账...", text: $inputText)
                     .font(.system(size: 15))
                     .padding(.horizontal, 16)
-                    .frame(height: 48)
+                    .frame(height: 46)
                     .background(Capsule().fill(AppTheme.cardSurface(colorScheme)))
                     .submitLabel(.send)
                     .onSubmit { send() }
 
-                Button {
-                    send()
-                } label: {
+                Button { send() } label: {
                     Image(systemName: "arrow.up")
                         .font(.system(size: 17, weight: .bold))
                         .foregroundStyle(colorScheme == .dark ? .black : .white)
-                        .frame(width: 48, height: 48)
+                        .frame(width: 46, height: 46)
                         .background(Circle().fill(AppTheme.primaryInk(colorScheme)))
                 }
                 .buttonStyle(.plain)
                 .disabled(inputText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
             }
-            .padding(.horizontal, 18)
+            .padding(.horizontal, 16)
             .padding(.bottom, 16)
             .padding(.top, 4)
         }
         .background(AppTheme.pageBackground(colorScheme))
+        .onChange(of: pickedPhoto) { _, item in
+            guard let item else { return }
+            Task {
+                if let data = try? await item.loadTransferable(type: Data.self),
+                   let img = UIImage(data: data) {
+                    await store.scanReceiptInAssistant(image: img)
+                }
+                pickedPhoto = nil
+            }
+        }
+    }
+
+    private func parsedReceiptCard(_ receipt: ParsedReceiptResult, messageID: UUID, isSaved: Bool) -> some View {
+        let cat = store.category(for: receipt.categoryID)
+        let acc = store.account(for: receipt.accountID)
+        let isIncome = receipt.kind == .income
+
+        return VStack(alignment: .leading, spacing: 12) {
+            HStack(spacing: 12) {
+                BrandIconView(brandID: receipt.brandID, fallbackSymbol: cat.sfSymbol, fallbackHex: cat.colorHex, size: 42, cornerRadius: 12)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(receipt.title).font(.system(size: 15, weight: .bold))
+                    Text("\(cat.name) · \(store.formattedMonthDay(receipt.date))\(acc != nil ? " · \(acc!.name)" : "")")
+                        .font(.system(size: 12))
+                        .foregroundStyle(.secondary)
+                }
+                Spacer()
+                Text(store.formatAmount(isIncome ? receipt.amount : -receipt.amount, currency: receipt.currency, forceVisible: true, signed: true))
+                    .font(.system(size: 17, weight: .heavy, design: .rounded))
+                    .foregroundStyle(isIncome ? AppTheme.incomeGreen : Color(hex: "#D93829"))
+            }
+
+            if isSaved {
+                HStack(spacing: 6) {
+                    Image(systemName: "checkmark.circle.fill").foregroundStyle(AppTheme.incomeGreen)
+                    Text("已自动记入账本").font(.system(size: 13, weight: .semibold)).foregroundStyle(AppTheme.incomeGreen)
+                }
+            } else {
+                Button {
+                    store.commitParsedReceipt(receipt, messageID: messageID)
+                } label: {
+                    Text("确认一键入账")
+                        .font(.system(size: 14, weight: .bold))
+                        .foregroundStyle(.white)
+                        .frame(maxWidth: .infinity)
+                        .frame(height: 40)
+                        .background(Capsule().fill(AppTheme.budgetAccent))
+                }
+                .buttonStyle(.plain)
+            }
+        }
+        .padding(14)
+        .background(RoundedRectangle(cornerRadius: 20, style: .continuous).fill(AppTheme.cardSurface(colorScheme)))
+        .shadow(color: .black.opacity(0.05), radius: 6, y: 3)
+        .padding(.trailing, 24)
     }
 
     private func send() {

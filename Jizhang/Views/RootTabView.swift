@@ -72,7 +72,6 @@ struct RootTabView: View {
             }
             .tabBarMinimizeBehavior(.onScrollDown)
 
-            // Global Floating Liquid Glass Toast Banner
             if let toast = store.toastMessage {
                 HStack(spacing: 8) {
                     Image(systemName: store.toastIsWarning ? "exclamationmark.triangle.fill" : "checkmark.circle.fill")
@@ -102,6 +101,15 @@ struct RootTabView: View {
         }
         .sheet(isPresented: $showSettingsSheet) {
             SettingsHomeView()
+        }
+        .onChange(of: store.pendingShortcutScanRequested) { _, requested in
+            if requested {
+                store.pendingShortcutScanRequested = false
+                showAssistantSheet = true
+            }
+        }
+        .onOpenURL { url in
+            Task { await store.handleDeepLink(url) }
         }
         .task {
             if store.settings.networkEnabled && store.settings.autoUpdateRatesOnLaunch {

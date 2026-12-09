@@ -94,13 +94,8 @@ enum CurrencyCode: String, Codable, CaseIterable, Identifiable, Hashable {
         }
     }
 
-    static var fiatCases: [CurrencyCode] {
-        allCases.filter { !$0.isCrypto }
-    }
-
-    static var cryptoCases: [CurrencyCode] {
-        allCases.filter { $0.isCrypto }
-    }
+    static var fiatCases: [CurrencyCode] { allCases.filter { !$0.isCrypto } }
+    static var cryptoCases: [CurrencyCode] { allCases.filter { $0.isCrypto } }
 }
 
 // MARK: - Account
@@ -114,17 +109,6 @@ enum AccountKind: String, Codable, CaseIterable, Identifiable {
     case debt = "欠款"
 
     var id: String { rawValue }
-
-    var subtitleHint: String {
-        switch self {
-        case .debit: return "银行借记卡"
-        case .credit: return "显示欠款额度"
-        case .wallet: return "第三方支付余额"
-        case .virtualCard: return "外币/订阅虚拟卡"
-        case .storeCredit: return "外区礼品卡余额"
-        case .debt: return "花呗/借条/待还"
-        }
-    }
 }
 
 struct Account: Codable, Identifiable, Hashable {
@@ -142,10 +126,7 @@ struct Account: Codable, Identifiable, Hashable {
     var sortOrder: Int = 0
 
     var subtitleDisplay: String {
-        if last4.isEmpty {
-            return kind.rawValue
-        }
-        return "\(kind.rawValue) · \(last4)"
+        last4.isEmpty ? kind.rawValue : "\(kind.rawValue) · \(last4)"
     }
 }
 
@@ -162,7 +143,7 @@ enum TransactionKind: String, Codable, CaseIterable, Identifiable {
 struct CategoryItem: Codable, Identifiable, Hashable {
     var id: String
     var name: String
-    var kind: TransactionKind // .expense or .income
+    var kind: TransactionKind
     var sfSymbol: String
     var colorHex: String
     var sortOrder: Int
@@ -208,14 +189,10 @@ enum BillingCycle: String, Codable, CaseIterable, Identifiable {
 
     func nextDate(after date: Date, calendar: Calendar = .current) -> Date {
         switch self {
-        case .weekly:
-            return calendar.date(byAdding: .day, value: 7, to: date) ?? date
-        case .monthly:
-            return calendar.date(byAdding: .month, value: 1, to: date) ?? date
-        case .quarterly:
-            return calendar.date(byAdding: .month, value: 3, to: date) ?? date
-        case .yearly:
-            return calendar.date(byAdding: .year, value: 1, to: date) ?? date
+        case .weekly: return calendar.date(byAdding: .day, value: 7, to: date) ?? date
+        case .monthly: return calendar.date(byAdding: .month, value: 1, to: date) ?? date
+        case .quarterly: return calendar.date(byAdding: .month, value: 3, to: date) ?? date
+        case .yearly: return calendar.date(byAdding: .year, value: 1, to: date) ?? date
         }
     }
 }
@@ -253,7 +230,7 @@ struct RecurringBill: Codable, Identifiable, Hashable {
     var paidHistory: [BillPaymentLog] = []
 }
 
-// MARK: - Quick Log Template
+// MARK: - QuickLog (kept for JSON backward compatibility)
 
 struct QuickLogTemplate: Codable, Identifiable, Hashable {
     var id: UUID = UUID()
@@ -263,6 +240,48 @@ struct QuickLogTemplate: Codable, Identifiable, Hashable {
     var accountID: UUID?
     var merchantName: String? = nil
     var brandID: String? = nil
+}
+
+// MARK: - AI Provider & Receipt Parse Result
+
+enum AIProviderKind: String, Codable, CaseIterable, Identifiable {
+    case deepseek = "DeepSeek"
+    case openaiCompatible = "OpenAI 兼容"
+    case gemini = "Gemini"
+
+    var id: String { rawValue }
+
+    var defaultBaseURL: String {
+        switch self {
+        case .deepseek: return "https://api.deepseek.com"
+        case .openaiCompatible: return "https://api.openai.com"
+        case .gemini: return "https://generativelanguage.googleapis.com"
+        }
+    }
+
+    var defaultModelID: String {
+        switch self {
+        case .deepseek: return "deepseek-chat"
+        case .openaiCompatible: return "gpt-4o-mini"
+        case .gemini: return "gemini-2.5-flash"
+        }
+    }
+}
+
+struct ParsedReceiptResult: Identifiable, Hashable {
+    let id: UUID = UUID()
+    var kind: TransactionKind
+    var amount: Double
+    var currency: CurrencyCode
+    var title: String
+    var merchantName: String?
+    var categoryID: String
+    var accountID: UUID?
+    var brandID: String?
+    var date: Date
+    var note: String
+    var rawOCRText: String
+    var usedAI: Bool
 }
 
 // MARK: - Settings & Snapshot
@@ -284,19 +303,31 @@ enum AppearanceMode: String, Codable, CaseIterable, Identifiable {
 }
 
 struct AppSettings: Codable, Equatable {
-    var monthlyBudget: Double = 12_000.0
+    var monthlyBudget: Double = 5_000.0
     var baseCurrency: CurrencyCode = .cny
     var autoRecordRecurring: Bool = true
-    var billingStartDate: Date = Calendar.current.date(from: DateComponents(year: 2026, month: 6, day: 1)) ?? Date()
+    var billingStartDate: Date = Calendar.current.startOfDay(for: Date())
     var reminderEnabled: Bool = true
     var reminderHour: Int = 9
     var reminderMinute: Int = 0
     var defaultRemindDaysBefore: Int = 1
     var networkEnabled: Bool = true
     var autoUpdateRatesOnLaunch: Bool = true
-    var geminiAPIKey: String = ""
-    var useGeminiAssistant: Bool = false
-    var geminiModelID: String = "gemini-2.5-flash"
+
+    // AI Assistant (Default: DeepSeek API)
+    var aiProvider: AIProviderKind = .deepseek
+    var aiBaseURL: String = "https://api.deepseek.com"
+    var aiAPIKey: String = ""
+    var useAIAssistant: Bool = true
+    var aiModelID: String = "deepseek-chat"
+
+    // Free Cloudflare Workers MCP Cloud Sync
+    var mcpServerURL: String = ""
+    var mcpAuthToken: String = ""
+    var mcpAutoSync: Bool = false
+    var mcpLastSyncedAt: Date? = nil
+
+    // Appearance & Privacy
     var appearanceMode: AppearanceMode = .system
     var hideAllAmounts: Bool = false
     var cardFilmEnabled: Bool = true
@@ -308,7 +339,7 @@ struct AppSettings: Codable, Equatable {
 }
 
 struct LedgerSnapshot: Codable {
-    var version: Int = 1
+    var version: Int = 2
     var exportedAt: Date = Date()
     var accounts: [Account]
     var categories: [CategoryItem]
@@ -326,5 +357,7 @@ struct AssistantMessage: Identifiable, Hashable {
     let id: UUID = UUID()
     let isUser: Bool
     let text: String
+    var parsedReceipt: ParsedReceiptResult? = nil
+    var receiptSaved: Bool = false
     let timestamp: Date = Date()
 }

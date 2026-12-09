@@ -166,7 +166,7 @@ struct BillDetailView: View {
                             Divider().padding(.leading, 18)
                             metaRow("自动记账", bill.autoRecord ? "到期自动记一笔" : "仅提醒，手动记账")
                             Divider().padding(.leading, 18)
-                            metaRow("提醒", "提前 \(bill.remindDaysBefore) 天 \(store.settings.reminderTimeString)")
+                            metaRow("提醒", "提前 \(bill.remindDaysBefore) 天")
                         }
                         .background(RoundedRectangle(cornerRadius: 24, style: .continuous).fill(AppTheme.cardSurface(colorScheme)))
                         .padding(.horizontal, 20)

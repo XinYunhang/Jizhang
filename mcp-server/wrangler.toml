@@ -1,0 +1,11 @@
+name = "jizhang-mcp"
+main = "src/index.ts"
+compatibility_date = "2025-05-01"
+
+# 1. 创建免费 KV 命名空间：npx wrangler kv namespace create LEDGER_KV
+# 2. 将返回的 id 填入下方：
+[[kv_namespaces]]
+binding = "LEDGER_KV"
+id = "REPLACE_WITH_YOUR_KV_NAMESPACE_ID"
+
+# 3. 设置访问密钥：npx wrangler secret put MCP_API_TOKEN

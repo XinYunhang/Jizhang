@@ -1,4 +1,6 @@
 import SwiftUI
+import PhotosUI
+import UIKit
 
 struct AddTransactionSheet: View {
     @Environment(LedgerStore.self) private var store
@@ -12,15 +14,16 @@ struct AddTransactionSheet: View {
     @State private var selectedCategoryID: String = "coffee"
     @State private var selectedAccountID: UUID?
     @State private var toAccountID: UUID?
-    @State private var date: Date = Date()
+    @State private var date: Date = Calendar.current.startOfDay(for: Date())
     @State private var note: String = ""
     @State private var selectedMerchant: (name: String, brandID: String)? = nil
 
-    // Calculator Expression State
     @State private var expression: String = ""
     @State private var showDatePicker: Bool = false
     @State private var showAccountPicker: Bool = false
     @State private var showToAccountPicker: Bool = false
+    @State private var pickedPhotoItem: PhotosPickerItem? = nil
+    @State private var isScanningReceipt: Bool = false
 
     @Namespace private var glassNS
 
@@ -52,14 +55,11 @@ struct AddTransactionSheet: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            // 1. Dynamic Category-Colored Receipt Header with Sawtooth Tear Edge
+            // 1. Dynamic Category-Colored Receipt Header with Sawtooth Tear Edge + AI Vision Scan Button
             VStack(spacing: 14) {
-                // Top Liquid Glass Bar
-                GlassEffectContainer(spacing: 12) {
+                GlassEffectContainer(spacing: 10) {
                     HStack {
-                        Button {
-                            dismiss()
-                        } label: {
+                        Button { dismiss() } label: {
                             Image(systemName: "xmark")
                                 .font(.system(size: 16, weight: .bold))
                                 .foregroundStyle(.white)
@@ -85,7 +85,7 @@ struct AddTransactionSheet: View {
                                     Text(k.rawValue)
                                         .font(.system(size: 14, weight: .bold))
                                         .foregroundStyle(kind == k ? Color.black : Color.white.opacity(0.9))
-                                        .padding(.horizontal, 18)
+                                        .padding(.horizontal, 16)
                                         .padding(.vertical, 9)
                                         .background {
                                             if kind == k {
@@ -102,13 +102,26 @@ struct AddTransactionSheet: View {
                         .glassEffect(.regular, in: Capsule())
 
                         Spacer()
-                        Color.clear.frame(width: 42, height: 42)
+
+                        // AI Vision Receipt Scan Photo Picker (Notion #5!)
+                        PhotosPicker(selection: $pickedPhotoItem, matching: .images) {
+                            Group {
+                                if isScanningReceipt {
+                                    ProgressView().tint(.white)
+                                } else {
+                                    Image(systemName: "camera.viewfinder")
+                                        .font(.system(size: 17, weight: .bold))
+                                        .foregroundStyle(.white)
+                                }
+                            }
+                            .frame(width: 42, height: 42)
+                        }
+                        .glassEffect(.regular.interactive(), in: Circle())
                     }
                 }
                 .padding(.horizontal, 18)
                 .padding(.top, 14)
 
-                // Center Category Badge & Big Amount
                 VStack(spacing: 8) {
                     ZStack {
                         RoundedRectangle(cornerRadius: 14, style: .continuous)
@@ -199,11 +212,9 @@ struct AddTransactionSheet: View {
 
             Spacer(minLength: 4)
 
-            // 3. Account / Date / Note Pill Row
+            // 3. Account / Date (Day Only — NO HH:mm per Notion #12!) / Note Pill Row
             HStack(spacing: 8) {
-                Button {
-                    showAccountPicker = true
-                } label: {
+                Button { showAccountPicker = true } label: {
                     let acc = store.account(for: selectedAccountID ?? store.accounts.first?.id)
                     HStack(spacing: 6) {
                         BrandIconView(brandID: acc?.brandID, fallbackSymbol: "wallet.bifold.fill", fallbackHex: acc?.primaryHex ?? "#29A35B", size: 22, cornerRadius: 11)
@@ -218,13 +229,10 @@ struct AddTransactionSheet: View {
                 }
                 .buttonStyle(.plain)
 
-                Button {
-                    showDatePicker = true
-                } label: {
+                Button { showDatePicker = true } label: {
                     HStack(spacing: 5) {
-                        Image(systemName: "calendar")
-                            .font(.system(size: 13))
-                        Text(shortDateTimeString(date))
+                        Image(systemName: "calendar").font(.system(size: 13))
+                        Text(store.formattedMonthDay(date))
                             .font(.system(size: 13, weight: .medium))
                     }
                     .foregroundStyle(AppTheme.primaryInk(colorScheme))
@@ -243,7 +251,7 @@ struct AddTransactionSheet: View {
             .padding(.horizontal, 14)
             .padding(.bottom, 10)
 
-            // 4. Custom Calculator Keypad ("1-9, 0, ., +, -, ⌫, 再记, 完成")
+            // 4. Calculator Keypad
             calculatorKeypad
                 .padding(.horizontal, 14)
                 .padding(.bottom, 12)
@@ -257,12 +265,38 @@ struct AddTransactionSheet: View {
                 toAccountID = store.accounts.first(where: { $0.id != selectedAccountID })?.id
             }
         }
+        .onChange(of: pickedPhotoItem) { _, newItem in
+            guard let newItem else { return }
+            Task {
+                isScanningReceipt = true
+                defer { isScanningReceipt = false; pickedPhotoItem = nil }
+                if let data = try? await newItem.loadTransferable(type: Data.self),
+                   let img = UIImage(data: data) {
+                    let parsed = await ReceiptScannerService.parseReceipt(image: img, snapshot: store.makeSnapshot())
+                    if parsed.amount > 0 {
+                        kind = parsed.kind
+                        selectedCategoryID = parsed.categoryID
+                        if let accID = parsed.accountID { selectedAccountID = accID }
+                        date = Calendar.current.startOfDay(for: parsed.date)
+                        expression = String(format: "%.2f", parsed.amount)
+                        note = parsed.title
+                        if let bid = parsed.brandID {
+                            selectedMerchant = (parsed.merchantName ?? parsed.title, bid)
+                        }
+                        store.hapticSuccess()
+                        store.showToast(parsed.usedAI ? "DeepSeek 已自动填单，点「完成」入账" : "本地识图已填单，点「完成」入账")
+                    } else {
+                        store.showToast("未识别到金额，请换张更清晰的截图", isWarning: true)
+                    }
+                }
+            }
+        }
         .sheet(isPresented: $showDatePicker) {
             NavigationStack {
-                DatePicker("记账时间", selection: $date)
+                DatePicker("记账日期", selection: $date, displayedComponents: .date)
                     .datePickerStyle(.graphical)
                     .padding()
-                    .navigationTitle("选择时间")
+                    .navigationTitle("选择日期")
                     .navigationBarTitleDisplayMode(.inline)
                     .toolbar {
                         ToolbarItem(placement: .confirmationAction) {
@@ -279,8 +313,6 @@ struct AddTransactionSheet: View {
             AccountQuickPickerSheet(title: "转入账户", selectedID: $toAccountID)
         }
     }
-
-    // MARK: - Transfer Panel
 
     private var transferSelectorPanel: some View {
         VStack(spacing: 14) {
@@ -320,25 +352,14 @@ struct AddTransactionSheet: View {
         }
     }
 
-    // MARK: - Calculator Keypad
-
     private var calculatorKeypad: some View {
         VStack(spacing: 9) {
-            HStack(spacing: 9) {
-                keyButton("1"); keyButton("2"); keyButton("3"); backspaceKey
-            }
-            HStack(spacing: 9) {
-                keyButton("4"); keyButton("5"); keyButton("6"); operatorKey("+")
-            }
-            HStack(spacing: 9) {
-                keyButton("7"); keyButton("8"); keyButton("9"); operatorKey("-")
-            }
+            HStack(spacing: 9) { keyButton("1"); keyButton("2"); keyButton("3"); backspaceKey }
+            HStack(spacing: 9) { keyButton("4"); keyButton("5"); keyButton("6"); operatorKey("+") }
+            HStack(spacing: 9) { keyButton("7"); keyButton("8"); keyButton("9"); operatorKey("-") }
             HStack(spacing: 9) {
                 keyButton("."); keyButton("0")
-
-                Button {
-                    saveTransaction(dismissAfter: false)
-                } label: {
+                Button { saveTransaction(dismissAfter: false) } label: {
                     Text("再记")
                         .font(.system(size: 16, weight: .bold))
                         .foregroundStyle(AppTheme.primaryInk(colorScheme))
@@ -348,9 +369,7 @@ struct AddTransactionSheet: View {
                 }
                 .buttonStyle(.plain)
 
-                Button {
-                    saveTransaction(dismissAfter: true)
-                } label: {
+                Button { saveTransaction(dismissAfter: true) } label: {
                     Text("完成")
                         .font(.system(size: 16, weight: .bold))
                         .foregroundStyle(colorScheme == .dark ? .black : .white)
@@ -416,9 +435,7 @@ struct AddTransactionSheet: View {
             if currentSeg.contains(".") { return }
             if currentSeg.isEmpty { expression.append("0") }
         }
-        if expression.count < 18 {
-            expression.append(ch)
-        }
+        if expression.count < 18 { expression.append(ch) }
     }
 
     private func evaluateSimpleMath(_ expr: String) -> Double {
@@ -429,18 +446,14 @@ struct AddTransactionSheet: View {
         var currentSign = 1.0
         for ch in cleaned {
             if ch == "+" || ch == "-" {
-                if let val = Double(currentNum) {
-                    total += currentSign * val
-                }
+                if let val = Double(currentNum) { total += currentSign * val }
                 currentNum = ""
                 currentSign = (ch == "+") ? 1.0 : -1.0
             } else {
                 currentNum.append(ch)
             }
         }
-        if let val = Double(currentNum) {
-            total += currentSign * val
-        }
+        if let val = Double(currentNum) { total += currentSign * val }
         return max(total, 0)
     }
 
@@ -461,11 +474,16 @@ struct AddTransactionSheet: View {
             title = selectedMerchant?.name ?? currentCategory.name
         }
 
+        // Preserve exact insertion order within chosen day while UI only ever displays month/day
+        let now = Date()
+        let cal = Calendar.current
+        let finalDate = cal.isDateInToday(date) ? now : cal.startOfDay(for: date)
+
         let tx = TransactionRecord(
             kind: kind,
             amount: amt,
             currency: acc?.currency ?? store.settings.baseCurrency,
-            date: date,
+            date: finalDate,
             categoryID: kind == .transfer ? "daily" : selectedCategoryID,
             accountID: selectedAccountID,
             toAccountID: kind == .transfer ? toAccountID : nil,
@@ -484,12 +502,6 @@ struct AddTransactionSheet: View {
             store.showToast("已记一笔 \(store.formatAmount(amt, forceVisible: true))，继续记下一笔")
         }
     }
-
-    private func shortDateTimeString(_ d: Date) -> String {
-        let df = DateFormatter()
-        df.dateFormat = Calendar.current.isDateInToday(d) ? "'今天' HH:mm" : "M月d日 HH:mm"
-        return df.string(from: d)
-    }
 }
 
 struct AccountQuickPickerSheet: View {
@@ -501,23 +513,28 @@ struct AccountQuickPickerSheet: View {
     var body: some View {
         NavigationStack {
             List {
-                ForEach(store.accounts) { acc in
-                    Button {
-                        selectedID = acc.id
-                        dismiss()
-                    } label: {
-                        HStack(spacing: 12) {
-                            BrandIconView(brandID: acc.brandID, fallbackSymbol: "creditcard", fallbackHex: acc.primaryHex, size: 34, cornerRadius: 10)
-                            VStack(alignment: .leading) {
-                                Text(acc.name).font(.headline).foregroundStyle(.primary)
-                                Text(acc.subtitleDisplay).font(.caption).foregroundStyle(.secondary)
-                            }
-                            Spacer()
-                            Text(store.formatAmount(acc.balance, currency: acc.currency))
-                                .font(.system(size: 14, weight: .semibold, design: .rounded))
-                                .foregroundStyle(.secondary)
-                            if selectedID == acc.id {
-                                Image(systemName: "checkmark.circle.fill").foregroundStyle(AppTheme.budgetAccent)
+                if store.accounts.isEmpty {
+                    Text("还没有账户，先去「钱包」页面添加账户吧")
+                        .foregroundStyle(.secondary)
+                } else {
+                    ForEach(store.accounts) { acc in
+                        Button {
+                            selectedID = acc.id
+                            dismiss()
+                        } label: {
+                            HStack(spacing: 12) {
+                                BrandIconView(brandID: acc.brandID, fallbackSymbol: "creditcard", fallbackHex: acc.primaryHex, size: 34, cornerRadius: 10)
+                                VStack(alignment: .leading) {
+                                    Text(acc.name).font(.headline).foregroundStyle(.primary)
+                                    Text(acc.subtitleDisplay).font(.caption).foregroundStyle(.secondary)
+                                }
+                                Spacer()
+                                Text(store.formatAmount(acc.balance, currency: acc.currency))
+                                    .font(.system(size: 14, weight: .semibold, design: .rounded))
+                                    .foregroundStyle(.secondary)
+                                if selectedID == acc.id {
+                                    Image(systemName: "checkmark.circle.fill").foregroundStyle(AppTheme.budgetAccent)
+                                }
                             }
                         }
                     }
@@ -526,9 +543,7 @@ struct AccountQuickPickerSheet: View {
             .navigationTitle(title)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button("关闭") { dismiss() }
-                }
+                ToolbarItem(placement: .cancellationAction) { Button("关闭") { dismiss() } }
             }
         }
         .presentationDetents([.medium])

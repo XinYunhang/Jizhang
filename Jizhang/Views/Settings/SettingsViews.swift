@@ -1,26 +1,23 @@
 import SwiftUI
 import UniformTypeIdentifiers
+import UIKit
 
-// MARK: - JSON Backup Document for FileExporter
+// MARK: - JSON Backup Document
 
 struct LedgerJSONDocument: FileDocument {
     static var readableContentTypes: [UTType] { [.json] }
     var data: Data
 
-    init(data: Data) {
-        self.data = data
-    }
-
+    init(data: Data) { self.data = data }
     init(configuration: ReadConfiguration) throws {
         self.data = configuration.file.regularFileContents ?? Data()
     }
-
     func fileWrapper(configuration: WriteConfiguration) throws -> FileWrapper {
         FileWrapper(regularFileWithContents: data)
     }
 }
 
-// MARK: - Settings Home (Matches Video 01:52 1:1)
+// MARK: - Settings Home
 
 struct SettingsHomeView: View {
     @Environment(LedgerStore.self) private var store
@@ -31,55 +28,43 @@ struct SettingsHomeView: View {
         NavigationStack {
             ScrollView {
                 VStack(spacing: 14) {
-                    // Group 1: Bookkeeping & Reminders
                     settingsCardGroup {
-                        NavigationLink {
-                            BookkeepingSettingsView()
-                        } label: {
+                        NavigationLink { BookkeepingSettingsView() } label: {
                             settingsRow(icon: "book.closed", title: "记账", subtitle: "每月预算、分类、周期账单", trailing: "")
                         }
                         Divider().padding(.leading, 56)
-                        NavigationLink {
-                            ReminderSettingsView()
-                        } label: {
-                            settingsRow(icon: "bell", title: "账单提醒", subtitle: "周期账单到期前发通知", trailing: store.settings.reminderEnabled ? store.settings.reminderTimeString : "已关闭")
+                        NavigationLink { ReminderSettingsView() } label: {
+                            settingsRow(icon: "bell", title: "账单提醒", subtitle: "周期账单到期前发通知", trailing: store.settings.reminderEnabled ? "已开启" : "已关闭")
                         }
                     }
 
-                    // Group 2: Network, AI Assistant, Exchange Rates
                     settingsCardGroup {
-                        NavigationLink {
-                            NetworkSettingsView()
-                        } label: {
-                            settingsRow(icon: "globe", title: "联网", subtitle: "更新汇率、AI 助手要用", trailing: store.settings.networkEnabled ? "开着" : "已关闭")
+                        NavigationLink { NetworkSettingsView() } label: {
+                            settingsRow(icon: "globe", title: "联网", subtitle: "更新汇率、AI 识图、MCP 同步", trailing: store.settings.networkEnabled ? "开着" : "已关闭")
                         }
                         Divider().padding(.leading, 56)
-                        NavigationLink {
-                            AIAssistantSettingsView()
-                        } label: {
-                            let status = store.settings.geminiAPIKey.isEmpty ? "未设置" : (store.settings.useGeminiAssistant ? "已开启" : "已配置")
-                            settingsRow(icon: "sparkles", title: "AI 助手", subtitle: "Gemini API Key、模型", trailing: status)
+                        NavigationLink { AIAssistantSettingsView() } label: {
+                            let status = store.settings.aiAPIKey.isEmpty ? "默认 DeepSeek" : store.settings.aiModelID
+                            settingsRow(icon: "sparkles", title: "AI 助手与识图", subtitle: "DeepSeek API、快捷指令识图记账", trailing: status)
                         }
                         Divider().padding(.leading, 56)
-                        NavigationLink {
-                            ExchangeRateSettingsView()
-                        } label: {
+                        NavigationLink { MCPSyncSettingsView() } label: {
+                            let mcpStatus = store.settings.mcpServerURL.isEmpty ? "未配置" : "已连接"
+                            settingsRow(icon: "network.badge.shield.half.filled", title: "MCP / Agent 同步", subtitle: "免费 Cloudflare Workers 同步给个人 Agent", trailing: mcpStatus)
+                        }
+                        Divider().padding(.leading, 56)
+                        NavigationLink { ExchangeRateSettingsView() } label: {
                             settingsRow(icon: "dollarsign.circle", title: "汇率", subtitle: "本位币、各币种折合多少", trailing: store.settings.baseCurrency.chineseName)
                         }
                     }
 
-                    // Group 3: Data, Appearance, Haptics
                     settingsCardGroup {
-                        NavigationLink {
-                            DataManagementSettingsView()
-                        } label: {
-                            settingsRow(icon: "cylinder.split.1x2", title: "数据", subtitle: "导出、导入、示例数据", trailing: "")
+                        NavigationLink { DataManagementSettingsView() } label: {
+                            settingsRow(icon: "cylinder.split.1x2", title: "数据", subtitle: "JSON 导出、导入与清空", trailing: "")
                         }
                         Divider().padding(.leading, 56)
-                        NavigationLink {
-                            AppearanceSettingsView()
-                        } label: {
-                            settingsRow(icon: "sun.max.trianglebadge.exclamationmark", title: "外观", subtitle: "深色模式、藏起金额、保护膜", trailing: store.settings.appearanceMode.rawValue)
+                        NavigationLink { AppearanceSettingsView() } label: {
+                            settingsRow(icon: "sun.max.trianglebadge.exclamationmark", title: "外观", subtitle: "深色模式、藏起金额、概览保护膜", trailing: store.settings.appearanceMode.rawValue)
                         }
                         Divider().padding(.leading, 56)
                         HStack(spacing: 14) {
@@ -89,7 +74,7 @@ struct SettingsHomeView: View {
                                 .frame(width: 28)
                             VStack(alignment: .leading, spacing: 2) {
                                 Text("体验").font(.system(size: 16, weight: .semibold)).foregroundStyle(AppTheme.primaryInk(colorScheme))
-                                Text("震动反馈").font(.system(size: 12)).foregroundStyle(AppTheme.secondaryInk(colorScheme))
+                                Text("齿轮震动与操作触感反馈").font(.system(size: 12)).foregroundStyle(AppTheme.secondaryInk(colorScheme))
                             }
                             Spacer()
                             Toggle("", isOn: Binding(
@@ -102,12 +87,9 @@ struct SettingsHomeView: View {
                         .padding(.vertical, 14)
                     }
 
-                    // Group 4: About
                     settingsCardGroup {
-                        NavigationLink {
-                            AboutAppView()
-                        } label: {
-                            settingsRow(icon: "info.circle", title: "关于", subtitle: "版本、液态玻璃框架与图标说明", trailing: "1.0.0")
+                        NavigationLink { AboutAppView() } label: {
+                            settingsRow(icon: "info.circle", title: "关于", subtitle: "版本、液态玻璃框架与图标说明", trailing: "1.1.0")
                         }
                     }
                 }
@@ -117,18 +99,14 @@ struct SettingsHomeView: View {
             .navigationTitle("设置")
             .navigationBarTitleDisplayMode(.large)
             .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button("完成") { dismiss() }
-                }
+                ToolbarItem(placement: .cancellationAction) { Button("完成") { dismiss() } }
             }
         }
     }
 
     private func settingsCardGroup<Content: View>(@ViewBuilder content: () -> Content) -> some View {
-        VStack(spacing: 0) {
-            content()
-        }
-        .background(RoundedRectangle(cornerRadius: 22, style: .continuous).fill(AppTheme.cardSurface(colorScheme)))
+        VStack(spacing: 0) { content() }
+            .background(RoundedRectangle(cornerRadius: 22, style: .continuous).fill(AppTheme.cardSurface(colorScheme)))
     }
 
     private func settingsRow(icon: String, title: String, subtitle: String, trailing: String) -> some View {
@@ -138,22 +116,14 @@ struct SettingsHomeView: View {
                 .foregroundStyle(AppTheme.primaryInk(colorScheme))
                 .frame(width: 28)
             VStack(alignment: .leading, spacing: 2) {
-                Text(title)
-                    .font(.system(size: 16, weight: .semibold))
-                    .foregroundStyle(AppTheme.primaryInk(colorScheme))
-                Text(subtitle)
-                    .font(.system(size: 12))
-                    .foregroundStyle(AppTheme.secondaryInk(colorScheme))
+                Text(title).font(.system(size: 16, weight: .semibold)).foregroundStyle(AppTheme.primaryInk(colorScheme))
+                Text(subtitle).font(.system(size: 12)).foregroundStyle(AppTheme.secondaryInk(colorScheme))
             }
             Spacer()
             if !trailing.isEmpty {
-                Text(trailing)
-                    .font(.system(size: 14, weight: .medium))
-                    .foregroundStyle(AppTheme.secondaryInk(colorScheme))
+                Text(trailing).font(.system(size: 13.5, weight: .medium)).foregroundStyle(AppTheme.secondaryInk(colorScheme))
             }
-            Image(systemName: "chevron.right")
-                .font(.system(size: 12, weight: .semibold))
-                .foregroundStyle(AppTheme.secondaryInk(colorScheme).opacity(0.7))
+            Image(systemName: "chevron.right").font(.system(size: 12, weight: .semibold)).foregroundStyle(AppTheme.secondaryInk(colorScheme).opacity(0.7))
         }
         .padding(.horizontal, 16)
         .padding(.vertical, 14)
@@ -186,22 +156,18 @@ struct BookkeepingSettingsView: View {
                     }
                 }
 
-                NavigationLink {
-                    CategoryManagerView()
-                } label: {
+                NavigationLink { CategoryManagerView() } label: {
                     HStack {
                         VStack(alignment: .leading, spacing: 3) {
                             Text("分类")
-                            Text("记账时可选的分类，改名字、图标、颜色和排序").font(.caption).foregroundStyle(.secondary)
+                            Text("记账时可选的分类，支持拖拽排序与新增").font(.caption).foregroundStyle(.secondary)
                         }
                         Spacer()
                         Text("\(store.categories.count) 个").foregroundStyle(.secondary)
                     }
                 }
 
-                NavigationLink {
-                    RecurringListView()
-                } label: {
+                NavigationLink { RecurringListView() } label: {
                     HStack {
                         Text("周期账单管理")
                         Spacer()
@@ -246,7 +212,6 @@ struct CategoryManagerView: View {
     @State private var selectedKind: TransactionKind = .expense
     @State private var showAddCategory: Bool = false
     @State private var newName: String = ""
-    @State private var newColorHex: String = "#5865D8"
 
     private var filtered: [CategoryItem] {
         store.categories.filter { $0.kind == selectedKind }.sorted { $0.sortOrder < $1.sortOrder }
@@ -270,9 +235,7 @@ struct CategoryManagerView: View {
                         }
                         VStack(alignment: .leading, spacing: 2) {
                             Text(cat.name).font(.system(size: 15, weight: .semibold))
-                            Text("记过 \(store.transactionCount(forCategory: cat.id)) 笔")
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
+                            Text("记过 \(store.transactionCount(forCategory: cat.id)) 笔").font(.caption).foregroundStyle(.secondary)
                         }
                         Spacer()
                     }
@@ -309,14 +272,7 @@ struct CategoryManagerView: View {
             Button("添加") {
                 let trimmed = newName.trimmingCharacters(in: .whitespacesAndNewlines)
                 guard !trimmed.isEmpty else { return }
-                let item = CategoryItem(
-                    id: "custom_\(UUID().uuidString.prefix(6))",
-                    name: trimmed,
-                    kind: selectedKind,
-                    sfSymbol: "tag.fill",
-                    colorHex: newColorHex,
-                    sortOrder: filtered.count
-                )
+                let item = CategoryItem(id: "custom_\(UUID().uuidString.prefix(6))", name: trimmed, kind: selectedKind, sfSymbol: "tag.fill", colorHex: "#5865D8", sortOrder: filtered.count)
                 store.categories.append(item)
                 store.save()
                 newName = ""
@@ -329,20 +285,6 @@ struct CategoryManagerView: View {
 
 struct ReminderSettingsView: View {
     @Environment(LedgerStore.self) private var store
-
-    private var reminderTimeBinding: Binding<Date> {
-        Binding(
-            get: {
-                Calendar.current.date(bySettingHour: store.settings.reminderHour, minute: store.settings.reminderMinute, second: 0, of: Date()) ?? Date()
-            },
-            set: { newDate in
-                store.settings.reminderHour = Calendar.current.component(.hour, from: newDate)
-                store.settings.reminderMinute = Calendar.current.component(.minute, from: newDate)
-                store.save()
-                NotificationService.rescheduleAll(bills: store.recurringBills, settings: store.settings)
-            }
-        )
-    }
 
     var body: some View {
         List {
@@ -364,11 +306,9 @@ struct ReminderSettingsView: View {
                 )) {
                     VStack(alignment: .leading, spacing: 3) {
                         Text("账单到期提醒")
-                        Text("按每个账单设置的「提前几天」在设定时间发一条 iOS 系统通知").font(.caption).foregroundStyle(.secondary)
+                        Text("按每个账单设置的「提前几天」发送 iOS 系统通知").font(.caption).foregroundStyle(.secondary)
                     }
                 }
-
-                DatePicker("提醒时间", selection: reminderTimeBinding, displayedComponents: .hourAndMinute)
 
                 Stepper("新加的账单默认：提前 \(store.settings.defaultRemindDaysBefore) 天", value: Binding(
                     get: { store.settings.defaultRemindDaysBefore },
@@ -379,11 +319,11 @@ struct ReminderSettingsView: View {
             Section {
                 Button {
                     NotificationService.sendTestNotification(sampleBill: store.activeRecurringBills.first)
-                    store.showToast("发了一条，2 秒后看顶部通知栏")
+                    store.showToast("发了一条测试通知，2 秒后查看通知栏")
                 } label: {
                     VStack(alignment: .leading, spacing: 3) {
                         Text("发一条测试").foregroundStyle(.primary)
-                        Text("马上收到一条提醒的样子；收不到的话检查系统「通知」权限").font(.caption).foregroundStyle(.secondary)
+                        Text("马上收到一条提醒效果；收不到请检查系统通知权限").font(.caption).foregroundStyle(.secondary)
                     }
                 }
             }
@@ -406,7 +346,7 @@ struct NetworkSettingsView: View {
                 )) {
                     VStack(alignment: .leading, spacing: 3) {
                         Text("允许联网")
-                        Text("更新汇率和 AI 助手会用到。关掉后不会发出任何网络请求，账本只留在本机。").font(.caption).foregroundStyle(.secondary)
+                        Text("更新汇率、DeepSeek AI 识图、MCP 同步会用到；关掉后纯离线运行。").font(.caption).foregroundStyle(.secondary)
                     }
                 }
 
@@ -426,7 +366,7 @@ struct NetworkSettingsView: View {
     }
 }
 
-// MARK: - 4. AI Assistant Settings
+// MARK: - 4. AI Assistant Settings (Default: DeepSeek API + iOS Shortcuts Guide!)
 
 struct AIAssistantSettingsView: View {
     @Environment(LedgerStore.self) private var store
@@ -434,47 +374,91 @@ struct AIAssistantSettingsView: View {
 
     var body: some View {
         List {
-            Section {
-                VStack(alignment: .leading, spacing: 6) {
-                    Text("Gemini API Key").font(.headline)
-                    SecureField("粘贴你的 Google AI Studio API Key", text: Binding(
-                        get: { store.settings.geminiAPIKey },
-                        set: { store.settings.geminiAPIKey = $0; store.save() }
-                    ))
-                    Text("填上之后，助手可以调用 Gemini 回答更复杂的财务问题；不填则默认纯本机离线查询。")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                }
-
-                Toggle(isOn: Binding(
-                    get: { store.settings.useGeminiAssistant },
-                    set: { store.settings.useGeminiAssistant = $0; store.save() }
+            Section("服务商（默认 DeepSeek）") {
+                Picker("AI 服务商", selection: Binding(
+                    get: { store.settings.aiProvider },
+                    set: { next in
+                        store.settings.aiProvider = next
+                        store.settings.aiBaseURL = next.defaultBaseURL
+                        store.settings.aiModelID = next.defaultModelID
+                        store.save()
+                    }
                 )) {
-                    VStack(alignment: .leading, spacing: 3) {
-                        Text("用 Gemini 回答")
-                        Text("问题和脱敏账本摘要会发给 Google 服务器；关掉或连不上时回退本机回答").font(.caption).foregroundStyle(.secondary)
+                    ForEach(AIProviderKind.allCases) { p in
+                        Text(p.rawValue).tag(p)
                     }
                 }
 
-                Button {
-                    showModelPicker = true
-                } label: {
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("\(store.settings.aiProvider.rawValue) API Key").font(.headline)
+                    SecureField("sk-...", text: Binding(
+                        get: { store.settings.aiAPIKey },
+                        set: { store.settings.aiAPIKey = $0; store.save() }
+                    ))
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+                }
+
+                if store.settings.aiProvider != .gemini {
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text("接口地址 (Base URL)").font(.subheadline).foregroundStyle(.secondary)
+                        TextField("https://api.deepseek.com", text: Binding(
+                            get: { store.settings.aiBaseURL },
+                            set: { store.settings.aiBaseURL = $0; store.save() }
+                        ))
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                        .font(.footnote.monospaced())
+                    }
+                }
+
+                Button { showModelPicker = true } label: {
                     HStack {
                         Text("模型").foregroundStyle(.primary)
                         Spacer()
-                        Text(store.settings.geminiModelID).foregroundStyle(.secondary)
+                        Text(store.settings.aiModelID).foregroundStyle(.secondary)
                         Image(systemName: "chevron.right").font(.caption).foregroundStyle(.secondary)
                     }
                 }
+
+                Toggle(isOn: Binding(
+                    get: { store.settings.useAIAssistant },
+                    set: { store.settings.useAIAssistant = $0; store.save() }
+                )) {
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text("启用 AI 问答与识图解析")
+                        Text("结合 Apple 本地 Vision OCR + DeepSeek 精准提取金额、商户、分类与账户").font(.caption).foregroundStyle(.secondary)
+                    }
+                }
+            }
+
+            Section("iOS 快捷指令 · 随时截屏一键记账") {
+                VStack(alignment: .leading, spacing: 8) {
+                    Label("方式一：原生 App Intents（无需打开 App）", systemImage: "bolt.fill")
+                        .font(.subheadline.bold())
+                    Text("1. 打开系统「快捷指令」App，新建快捷指令\n2. 添加动作「截屏」\n3. 添加动作「记账 -> AI 识图一键记账」，传入上一步的「截屏」\n4. 在系统「设置 -> 辅助功能 -> 轻点背面（或操作按钮）」绑定此快捷指令，支付完背敲两下自动入账！")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .lineSpacing(3)
+
+                    Divider().padding(.vertical, 2)
+
+                    Label("方式二：URL Scheme 快速调用", systemImage: "link")
+                        .font(.subheadline.bold())
+                    Text("也可在快捷指令中「截屏 -> 拷贝到剪贴板 -> 打开 URL：jizhang://scan」触发识图入账。")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+                .padding(.vertical, 4)
             }
         }
-        .navigationTitle("AI 助手")
+        .navigationTitle("AI 助手与识图")
         .sheet(isPresented: $showModelPicker) {
             NavigationStack {
                 List {
-                    ForEach(GeminiAssistantClient.availableModels, id: \.id) { m in
+                    ForEach(AIAssistantClient.models(for: store.settings.aiProvider), id: \.id) { m in
                         Button {
-                            store.settings.geminiModelID = m.id
+                            store.settings.aiModelID = m.id
                             store.save()
                             showModelPicker = false
                         } label: {
@@ -484,14 +468,14 @@ struct AIAssistantSettingsView: View {
                                     Text(m.desc).font(.caption).foregroundStyle(.secondary)
                                 }
                                 Spacer()
-                                if store.settings.geminiModelID == m.id {
+                                if store.settings.aiModelID == m.id {
                                     Image(systemName: "checkmark.circle.fill").foregroundStyle(AppTheme.budgetAccent)
                                 }
                             }
                         }
                     }
                 }
-                .navigationTitle("选模型")
+                .navigationTitle("选择模型")
                 .navigationBarTitleDisplayMode(.inline)
             }
             .presentationDetents([.medium])
@@ -499,7 +483,85 @@ struct AIAssistantSettingsView: View {
     }
 }
 
-// MARK: - 5. Exchange Rates (Fiat + Crypto)
+// MARK: - 5. Free Cloudflare Workers MCP Sync Settings (Notion #14)
+
+struct MCPSyncSettingsView: View {
+    @Environment(LedgerStore.self) private var store
+
+    private var mcpEndpointPreview: String {
+        let base = store.settings.mcpServerURL.trimmingCharacters(in: .whitespacesAndNewlines)
+        let clean = base.hasSuffix("/") ? String(base.dropLast()) : base
+        return clean.isEmpty ? "https://jizhang-mcp.<你的子域>.workers.dev/mcp" : "\(clean)/mcp"
+    }
+
+    var body: some View {
+        List {
+            Section("免费 Cloudflare Workers MCP 服务器") {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("服务器地址").font(.caption).foregroundStyle(.secondary)
+                    TextField("https://jizhang-mcp.xxx.workers.dev", text: Binding(
+                        get: { store.settings.mcpServerURL },
+                        set: { store.settings.mcpServerURL = $0; store.save() }
+                    ))
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+                    .font(.footnote.monospaced())
+                }
+
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("访问密钥 (Bearer Token)").font(.caption).foregroundStyle(.secondary)
+                    SecureField("与 Worker 环境变量 MCP_API_TOKEN 一致", text: Binding(
+                        get: { store.settings.mcpAuthToken },
+                        set: { store.settings.mcpAuthToken = $0; store.save() }
+                    ))
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+                }
+
+                Toggle("记账后自动双向同步", isOn: Binding(
+                    get: { store.settings.mcpAutoSync },
+                    set: { store.settings.mcpAutoSync = $0; store.save() }
+                ))
+
+                Button {
+                    Task { await store.syncWithMCPServer(silent: false) }
+                } label: {
+                    HStack {
+                        Text("立即双向同步")
+                        Spacer()
+                        if store.isSyncingMCP {
+                            ProgressView()
+                        } else if let d = store.settings.mcpLastSyncedAt {
+                            Text("上次：\(store.formattedMonthDay(d))")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                }
+            }
+
+            Section("Personal Agent 接入地址") {
+                VStack(alignment: .leading, spacing: 6) {
+                    Text(mcpEndpointPreview)
+                        .font(.caption.monospaced())
+                        .textSelection(.enabled)
+                    Text("项目仓库中的 mcp-server/ 目录已内置免费 Cloudflare Workers + KV 服务端代码（每日 10 万次免费额度），部署后即可让 Claude / Antigravity / Cursor 等个人 Agent 直接查询或记录你的日常消费。")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+                .padding(.vertical, 4)
+
+                Button("复制 MCP 地址") {
+                    UIPasteboard.general.string = mcpEndpointPreview
+                    store.showToast("已复制 MCP 端点地址")
+                }
+            }
+        }
+        .navigationTitle("MCP / Agent 同步")
+    }
+}
+
+// MARK: - 6. Exchange Rates
 
 struct ExchangeRateSettingsView: View {
     @Environment(LedgerStore.self) private var store
@@ -524,28 +586,21 @@ struct ExchangeRateSettingsView: View {
                     HStack {
                         VStack(alignment: .leading, spacing: 3) {
                             Text("联网更新汇率").foregroundStyle(.primary)
-                            Text("上次更新：\(store.ratesUpdatedAt, style: .date)").font(.caption).foregroundStyle(.secondary)
+                            Text("上次更新：\(store.formattedMonthDay(store.ratesUpdatedAt))").font(.caption).foregroundStyle(.secondary)
                         }
                         Spacer()
-                        if store.isRefreshingRates {
-                            ProgressView()
-                        } else {
-                            Image(systemName: "arrow.clockwise").foregroundStyle(AppTheme.budgetAccent)
-                        }
+                        if store.isRefreshingRates { ProgressView() }
+                        else { Image(systemName: "arrow.clockwise").foregroundStyle(AppTheme.budgetAccent) }
                     }
                 }
             }
 
             Section("1 单位折合人民币（法币 · 点击可手动微调）") {
-                ForEach(CurrencyCode.fiatCases.filter { $0 != .cny }) { cur in
-                    rateRow(cur)
-                }
+                ForEach(CurrencyCode.fiatCases.filter { $0 != .cny }) { cur in rateRow(cur) }
             }
 
             Section("虚拟币（1 单位折合人民币）") {
-                ForEach(CurrencyCode.cryptoCases) { cur in
-                    rateRow(cur)
-                }
+                ForEach(CurrencyCode.cryptoCases) { cur in rateRow(cur) }
             }
         }
         .navigationTitle("汇率")
@@ -572,8 +627,7 @@ struct ExchangeRateSettingsView: View {
             rateInput = String(format: "%.4f", rate)
         } label: {
             HStack {
-                Text("\(cur.chineseName) \(cur.rawValue)")
-                    .foregroundStyle(.primary)
+                Text("\(cur.chineseName) \(cur.rawValue)").foregroundStyle(.primary)
                 Spacer()
                 Text(rate >= 100 ? String(format: "%.2f", rate) : String(format: "%.4f", rate))
                     .font(.system(size: 15, weight: .semibold, design: .rounded))
@@ -585,7 +639,7 @@ struct ExchangeRateSettingsView: View {
     }
 }
 
-// MARK: - 6. Data Management (JSON Export / Import / Sample Data Reset)
+// MARK: - 7. Data Management (NO prefilled sample data seeder per Notion!)
 
 struct DataManagementSettingsView: View {
     @Environment(LedgerStore.self) private var store
@@ -605,13 +659,11 @@ struct DataManagementSettingsView: View {
                 } label: {
                     VStack(alignment: .leading, spacing: 3) {
                         Text("导出数据").foregroundStyle(.primary)
-                        Text("存成一个 JSON 文件，放手机里或网盘都行；换手机、误删时可以导回来").font(.caption).foregroundStyle(.secondary)
+                        Text("存成一个 JSON 文件，换手机或备份随时导回").font(.caption).foregroundStyle(.secondary)
                     }
                 }
 
-                Button {
-                    showImporter = true
-                } label: {
+                Button { showImporter = true } label: {
                     VStack(alignment: .leading, spacing: 3) {
                         Text("导入数据").foregroundStyle(.primary)
                         Text("选一个之前导出的 JSON 文件，会替换当前全部数据").font(.caption).foregroundStyle(.secondary)
@@ -620,21 +672,10 @@ struct DataManagementSettingsView: View {
             }
 
             Section {
-                Button(role: .destructive) {
-                    showClearAlert = true
-                } label: {
+                Button(role: .destructive) { showClearAlert = true } label: {
                     VStack(alignment: .leading, spacing: 3) {
                         Text("清空全部数据")
-                        Text("删除当前所有流水、账户和周期账单，从今天开始记你自己的账").font(.caption).foregroundStyle(.secondary)
-                    }
-                }
-
-                Button {
-                    store.loadSampleData()
-                } label: {
-                    VStack(alignment: .leading, spacing: 3) {
-                        Text("载入示例数据").foregroundStyle(AppTheme.budgetAccent)
-                        Text("体验完整的票根栈、撕膜卡片、多币种订阅与余额推演").font(.caption).foregroundStyle(.secondary)
+                        Text("删除当前所有流水、账户和周期账单，恢复空白状态").font(.caption).foregroundStyle(.secondary)
                     }
                 }
             }
@@ -646,31 +687,25 @@ struct DataManagementSettingsView: View {
             contentType: .json,
             defaultFilename: "记账备份-\(ISO8601DateFormatter().string(from: Date()).prefix(10))"
         ) { result in
-            if case .success = result {
-                store.showToast("已成功导出 JSON 备份文件")
-            }
+            if case .success = result { store.showToast("已成功导出 JSON 备份文件") }
         }
         .fileImporter(isPresented: $showImporter, allowedContentTypes: [.json]) { result in
             if case .success(let url) = result {
                 let accessed = url.startAccessingSecurityScopedResource()
                 defer { if accessed { url.stopAccessingSecurityScopedResource() } }
-                if let data = try? Data(contentsOf: url) {
-                    _ = store.importJSONData(data)
-                }
+                if let data = try? Data(contentsOf: url) { _ = store.importJSONData(data) }
             }
         }
         .alert("清空全部数据？", isPresented: $showClearAlert) {
             Button("取消", role: .cancel) {}
-            Button("清空", role: .destructive) {
-                store.clearAllDataToEmpty()
-            }
+            Button("清空", role: .destructive) { store.clearAllDataToEmpty() }
         } message: {
-            Text("会删除所有流水、账户、周期账单和欠款，设置和汇率保留。从今天开始记你自己的账。")
+            Text("会删除所有流水、账户和周期账单，设置和汇率保留。")
         }
     }
 }
 
-// MARK: - 7. Appearance Settings (Matches Video 02:19.8 1:1!)
+// MARK: - 8. Appearance Settings
 
 struct AppearanceSettingsView: View {
     @Environment(LedgerStore.self) private var store
@@ -681,16 +716,13 @@ struct AppearanceSettingsView: View {
             VStack(alignment: .leading, spacing: 22) {
                 VStack(alignment: .leading, spacing: 14) {
                     HStack(spacing: 10) {
-                        Image(systemName: "sun.max.trianglebadge.exclamationmark")
-                            .font(.system(size: 18))
-                        Text("深色模式")
-                            .font(.system(size: 17, weight: .bold))
+                        Image(systemName: "sun.max.trianglebadge.exclamationmark").font(.system(size: 18))
+                        Text("深色模式").font(.system(size: 17, weight: .bold))
                     }
                     Text("选「跟随系统」时，手机切到深色，记账也跟着变")
                         .font(.system(size: 13))
                         .foregroundStyle(.secondary)
 
-                    // 3 Visual Phone Miniature Cards
                     HStack(spacing: 12) {
                         ForEach(AppearanceMode.allCases) { mode in
                             let selected = store.settings.appearanceMode == mode
@@ -709,7 +741,6 @@ struct AppearanceSettingsView: View {
                                             RoundedRectangle(cornerRadius: 18, style: .continuous)
                                                 .strokeBorder(selected ? AppTheme.primaryInk(colorScheme) : Color.secondary.opacity(0.2), lineWidth: selected ? 2.5 : 1)
                                         )
-
                                     HStack(spacing: 5) {
                                         Image(systemName: selected ? "checkmark.circle.fill" : "circle")
                                             .font(.system(size: 15))
@@ -728,17 +759,12 @@ struct AppearanceSettingsView: View {
 
                 Divider()
 
-                // Hide all amounts toggle
                 HStack(alignment: .top, spacing: 12) {
-                    Image(systemName: "eye.slash")
-                        .font(.system(size: 18))
-                        .padding(.top, 2)
+                    Image(systemName: "eye.slash").font(.system(size: 18)).padding(.top, 2)
                     VStack(alignment: .leading, spacing: 4) {
-                        Text("藏起全部金额")
-                            .font(.system(size: 16, weight: .bold))
+                        Text("藏起全部金额").font(.system(size: 16, weight: .bold))
                         Text("所有页面的金额都换成 ••••，给别人看手机时用。概览「本月支出」旁边的眼睛也能一键开关")
-                            .font(.system(size: 12.5))
-                            .foregroundStyle(.secondary)
+                            .font(.system(size: 12.5)).foregroundStyle(.secondary)
                     }
                     Spacer()
                     Toggle("", isOn: Binding(
@@ -750,17 +776,12 @@ struct AppearanceSettingsView: View {
 
                 Divider()
 
-                // Card Protective Film Toggle
                 HStack(alignment: .top, spacing: 12) {
-                    Image(systemName: "rectangle.on.rectangle.angled")
-                        .font(.system(size: 18))
-                        .padding(.top, 2)
+                    Image(systemName: "rectangle.on.rectangle.angled").font(.system(size: 18)).padding(.top, 2)
                     VStack(alignment: .leading, spacing: 4) {
-                        Text("卡片保护膜")
-                            .font(.system(size: 16, weight: .bold))
-                        Text("钱包与概览里的账户卡片默认贴膜遮挡余额，从右侧拉耳横撕或斜撕即可查看；中途松手会弹回")
-                            .font(.system(size: 12.5))
-                            .foregroundStyle(.secondary)
+                        Text("概览卡片保护膜").font(.system(size: 16, weight: .bold))
+                        Text("概览页的账户预览卡默认贴 PET 磨砂保护膜遮挡余额，从右侧拉耳横撕或斜撕即可查看；中途松手弹性回贴")
+                            .font(.system(size: 12.5)).foregroundStyle(.secondary)
                     }
                     Spacer()
                     Toggle("", isOn: Binding(
@@ -786,10 +807,8 @@ struct AppearanceSettingsView: View {
     @ViewBuilder
     private func appearanceThumbnail(mode: AppearanceMode) -> some View {
         switch mode {
-        case .light:
-            miniMockup(isDark: false)
-        case .dark:
-            miniMockup(isDark: true)
+        case .light: miniMockup(isDark: false)
+        case .dark: miniMockup(isDark: true)
         case .system:
             ZStack {
                 miniMockup(isDark: false)
@@ -814,8 +833,7 @@ struct AppearanceSettingsView: View {
             ZStack {
                 LinearGradient(
                     colors: isDark ? [Color(hex: "#382117"), Color(hex: "#1E1410")] : [Color(hex: "#C57C5B"), Color(hex: "#E5B49A")],
-                    startPoint: .top,
-                    endPoint: .bottom
+                    startPoint: .top, endPoint: .bottom
                 )
                 RoundedRectangle(cornerRadius: 8)
                     .fill(isDark ? Color(hex: "#25262B") : .white)
@@ -841,7 +859,7 @@ struct AppearanceSettingsView: View {
     }
 }
 
-// MARK: - 8. About View
+// MARK: - 9. About
 
 struct AboutAppView: View {
     var body: some View {
@@ -853,21 +871,18 @@ struct AboutAppView: View {
                         .foregroundStyle(Color(hex: "#C76342"))
                         .padding(18)
                         .background(RoundedRectangle(cornerRadius: 22).fill(Color(hex: "#C76342").opacity(0.14)))
-                    Text("记账")
-                        .font(.system(size: 24, weight: .black, design: .rounded))
-                    Text("版本 1.0.0 · iOS 26 Liquid Glass 原生版")
-                        .font(.subheadline)
-                        .foregroundStyle(.secondary)
+                    Text("记账").font(.system(size: 24, weight: .black, design: .rounded))
+                    Text("版本 1.1.0 · iOS 26 Liquid Glass 原生版").font(.subheadline).foregroundStyle(.secondary)
                 }
                 .frame(maxWidth: .infinity)
                 .padding(.vertical, 16)
             }
 
-            Section("特性说明") {
-                Label("全原生 SwiftUI + iOS 26 液态玻璃交互框架", systemImage: "sparkles")
-                Label("Metal 水波焦散玻璃月历与 3D 卡片保护膜", systemImage: "wand.and.stars")
-                Label("内置 77 个真实官方品牌图标，离线极速渲染", systemImage: "app.badge.checkmark")
-                Label("本地优先存储，所有账本数据保存在本机", systemImage: "lock.shield")
+            Section("v1.1 升级亮点") {
+                Label("扑克牌扇形展开 + 机械齿轮棘轮震动标尺", systemImage: "dial.medium")
+                Label("Metal Voronoi 水波焦散玻璃月历 + 滑动玻璃方框", systemImage: "drop.halffull")
+                Label("DeepSeek AI 识图一键记账 + iOS 快捷指令直连", systemImage: "camera.viewfinder")
+                Label("免费 Cloudflare Workers MCP 接口同步个人 Agent", systemImage: "network")
             }
         }
         .navigationTitle("关于")
