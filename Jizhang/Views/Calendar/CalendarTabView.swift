@@ -611,7 +611,7 @@ struct TornTicketBillRow: View {
                     SerratedLeftEdgeShape(cornerRadius: 19)
                         .fill(tint.opacity(colorScheme == .dark ? 0.26 : 0.14))
                     SerratedLeftEdgeShape(cornerRadius: 19)
-                        .strokeBorder(tint.opacity(0.28), lineWidth: 1)
+                        .stroke(tint.opacity(0.28), lineWidth: 1)
                 }
                 .shadow(color: tint.opacity(0.14), radius: 8, x: 2, y: 4)
             )
@@ -699,7 +699,7 @@ struct TornTicketTransactionRow: View {
                         SerratedLeftEdgeShape(cornerRadius: 19)
                             .fill(tint.opacity(colorScheme == .dark ? 0.25 : 0.14))
                         SerratedLeftEdgeShape(cornerRadius: 19)
-                            .strokeBorder(tint.opacity(0.28), lineWidth: 1)
+                            .stroke(tint.opacity(0.28), lineWidth: 1)
                     }
                     .shadow(color: tint.opacity(0.14), radius: 8, x: 2, y: 4)
                 )
