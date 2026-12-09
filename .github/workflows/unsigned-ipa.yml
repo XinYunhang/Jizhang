@@ -14,12 +14,16 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Select Xcode 26
+      - name: Select Xcode 26 & ensure Metal Toolchain
         run: |
           XCODE_APP=$(ls -d /Applications/Xcode_26*.app 2>/dev/null | sort -V | tail -n 1)
           echo "Selected Xcode: $XCODE_APP"
           sudo xcode-select -s "$XCODE_APP/Contents/Developer"
           xcodebuild -version
+          if ! xcrun metal -v >/dev/null 2>&1; then
+            echo "Downloading MetalToolchain component..."
+            xcodebuild -downloadComponent MetalToolchain
+          fi
           xcodebuild -showsdks
 
       - name: Install XcodeGen
